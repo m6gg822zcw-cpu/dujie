@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const vm=require('node:vm'),fs=require('node:fs');
-const source=fs.readFileSync(__dirname+'/../Web/chat.js','utf8');
+const source=['storyFormats','storyBody','streamView','chat'].map(n=>fs.readFileSync(__dirname+'/../Web/'+n+'.js','utf8')).join('\n');
 const turn=(id,text='发言 '+id)=>({id,input:'input '+id,lines:[{speaker:0,text}]});
 const noop=()=>{};
 
@@ -81,7 +81,7 @@ test('display regex boundaries, rule changes and theme-independent frame reuse',
  rule.disabled=true;
  redraw();
  assert.doesNotMatch(env.state().memo.get(10000).node.innerHTML,/最新/);
- history.push(turn(10001,'<article>内容</article>'));
+ history.push(turn(10001,'<article><button>内容</button></article>'));
  redraw();
  const embedded=env.state().memo.get(10001).node;
  assert.equal(hits.frame,1);

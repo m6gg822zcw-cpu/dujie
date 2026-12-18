@@ -64,3 +64,40 @@ test('unassigned sounds and written notes never borrow the first character avata
  assert.deepEqual(read('「你听见了吗？」',-1),[[-3,'你听见了吗？']]);
  assert.deepEqual(read('阿昭：“我听到了。”',-1),[[0,'我听到了。']])
 });
+
+test('the ferry response yields exactly two bubbles even with prose inside their sentences',()=>{
+ const intro='那人抬起眼，尾音带着点发干的余响。';
+ const line='刚才那一下是沉木顺着回水转，擦过船底了。';
+ const action='那人从舱边拿过竹篙，探进船侧的水里，往下一沉。水面泛起一圈发浑的波纹，水花压得很低，哗地破开。露出半截浸透水的烂树根，顺着流向滑向桩外。散开的水波撞回船帮，扑通，扑通地拍了两下，凉水溅到栈道边缘。系在木桩上的缆绳被水劲扯得微微绷紧，发出细微的吱呀声，过了一会儿又松弛下来，垂回水面上。';
+ const reply='水里刚带下来东西，这会儿直接上船，船底一吃重容易卡在浅沙上。';
+ const outro='竹篙收回来，搁回船头，又是一阵竹节蹭过木板拖出带水的摩擦声。';
+ assert.deepEqual(read(intro+'“'+line+'”'+action+'“'+reply+'”'+outro,1),[[-1,intro],[1,line],[-1,action],[1,reply],[-1,outro]]);
+});
+test('typed movements need no brackets, toggle or punctuation',()=>{
+ for(const t of ['我俯下身，仔细听着水里的动静。','我朝她挥了挥手。','雨停了，我俯下身。','我用力推开门，向里看了看。','我有些害怕，向后退了一步。','我没说话，只静静地看着她。','我在心里想：“我该怎么办？”','我心里想，他怎么没来？','我把手搭在他肩上，问他怎么了'])assert.deepEqual(read(t,-2),[[-1,t]]);
+ for(const t of ['我想你了！','我想问你一个问题。','你说得对。','我答应你了。','我不知道你听见没有。','坐下吧','我走了，你保重。','我想去「青丘」看看。'])assert.deepEqual(read(t,-2),[[-2,t]]);
+});
+test('typing motion and conversation in either order, with or without a reporting verb',()=>{
+ assert.deepEqual(read('你好，我轻轻推开门，你在吗？',-2),[[-2,'你好'],[-1,'我轻轻推开门'],[-2,'你在吗？']]);
+ assert.deepEqual(read('我走到船边，低声问道：“什么动静？”',-2),[[-1,'我走到船边，低声问道'],[-2,'什么动静？']]);
+ assert.deepEqual(read('我慢慢靠近她，低声问道：你怎么了？',-2),[[-1,'我慢慢靠近她，低声问道'],[-2,'你怎么了？']]);
+ assert.deepEqual(read('我抬头看着她 你是谁',-2),[[-1,'我抬头看着她'],[-2,'你是谁']]);
+ assert.deepEqual(read('我向前走了两步你是谁',-2),[[-1,'我向前走了两步'],[-2,'你是谁']]);
+ assert.deepEqual(read('我走近她说跟我来',-2),[[-1,'我走近她说'],[-2,'跟我来']]);
+ assert.deepEqual(read('我想了想，答道好。',-2),[[-1,'我想了想，答道'],[-2,'好。']]);
+});
+test('speaker before and after quotes, role labels, unquoted multiple speakers and English prose',()=>{
+ assert.deepEqual(read('云昭问道：有人吗？裴朔答道：有。'),[[-1,'云昭问道'],[0,'有人吗？'],[-1,'裴朔答道'],[1,'有。']]);
+ assert.deepEqual(read('云昭（低声）：你听到了吗？\n【角色：裴朔】听到了。',-1),[[-1,'低声'],[0,'你听到了吗？'],[1,'听到了。']]);
+ assert.deepEqual(read('“你在吗？”裴朔低声问。“在。”云昭轻声回答。'),[[1,'你在吗？'],[-1,'裴朔低声问。'],[0,'在。'],[-1,'云昭轻声回答。']]);
+ assert.deepEqual(read('裴朔对云昭说：“跟我来。”他望向云昭，“走吧。”'),[[-1,'裴朔对云昭说'],[1,'跟我来。'],[-1,'他望向云昭'],[1,'走吧。']]);
+ assert.deepEqual(read('«Don’t go,» Alice said. “I’ll come back,” Bob replied.'),[[2,'Don’t go,'],[-1,'Alice said.'],[3,'I’ll come back,'],[-1,'Bob replied.']]);
+ assert.deepEqual(read('Alice sighs, then says hello.'),[[-1,'Alice sighs, then says'],[2,'hello.']]);
+ assert.deepEqual(read('I walk to her. How are you?',-2),[[-1,'I walk to her.'],[-2,'How are you?']]);
+});
+test('written words, internal voices and sounds stay intact even on a named live reply',()=>{
+ for(const t of ['船票上印着一行朱字。「青丘至人间，二人同行。」','门上写着：“禁止入内！”她心想：“糟了！”','“咚”的一声，门开了。','她在心中默念：“别怕。”'])assert.deepEqual(read(t,1),[[-1,t]]);
+ assert.deepEqual(read('她心里想：“这可怎么办？”接着笑道：“没事。”'),[[-1,'她心里想：“这可怎么办？”接着笑道'],[0,'没事。']]);
+ const malformed='.'.repeat(64000)+'x';
+ assert.deepEqual(read(malformed,1),[[1,malformed]]);
+});

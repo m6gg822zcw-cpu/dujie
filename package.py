@@ -65,11 +65,11 @@ swap("e.target.id==='say'&&!e.isComposing", "e.target.id==='say'&&!e.shiftKey&&!
 swap("Promise.all([restore(),window.DJEjs?.ready]).finally(()=>{personaInit();","djInstall();Promise.all([djRestore(),window.DJEjs?.ready]).finally(()=>{djLaunchReady=true;rfRestorePlugins();personaInit();")
 swap("const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);", "djToolAttach(p,built.body);const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);")
 swap("const res=await DJProvider.request({provider:p.provider,stream:p.stream", "const res=await djChatRequest({provider:p.provider,stream:p.stream")
-swap('job.parts.set(p.key,full);interim()}});','job.parts.set(p.key,full);interim()}},s,p.name);')
+swap('rfReceiveDelta(job,p,full);interim()}});','rfReceiveDelta(job,p,full);interim()}},s,p.name);')
 app=app[:app.index('function frontConfirm(c,title,detail)')]+read('permission.js')+'\n'+app[app.index('function frontRefresh(s,change='):]
 app=app[:app.index("function frontMessages(s){")]+read("readCache.js")+'\n'+app[app.index("function frontPublicMessage(m){"):]
 extensions=[]
-for name in ['native','catalog','vector','theme','files','processors','services','tools','speech','pluginFiles','pluginSurface','pluginMount','chat']:
+for name in ['native','catalog','vector','theme','files','processors','services','tools','speech','storyFormats','storyBody','streamView','pluginFiles','pluginSurface','pluginMount','chat']:
  source=read(name+'.js')
  if 'function setupDJ' in source:
   start=source.index('function setupDJ')
@@ -78,7 +78,7 @@ for name in ['native','catalog','vector','theme','files','processors','services'
   add('  window.tavo = sdk;', '  ('+sdk+')(sdk,rpc,boot);')
  extensions.append(source)
 add("function act(go,id,el){",'\n'.join(extensions))
-app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 1.0.1')
+app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 1.0.2')
 app=app.replace('<!--',r'\x3c!--').replace('</script',r'<\/script')
 Path('build').mkdir(exist_ok=True)
 Path('build/combined.js').write_text(app)

@@ -20,6 +20,6 @@ xcrun vtool -show-build "$APP/Dujie"
 lipo "$APP/Dujie" -verify_arch arm64
 if codesign -d "$APP" >/dev/null 2>&1; then echo 'Unexpected signature'; exit 1; fi
 cd "$OUT"
-zip -q -X -r RuanFanGuan-1.0.1-unsigned.ipa Payload
-unzip -tq RuanFanGuan-1.0.1-unsigned.ipa
-shasum -a 256 RuanFanGuan-1.0.1-unsigned.ipa
+zip -q -X -r RuanFanGuan-1.0.2-unsigned.ipa Payload
+unzip -tq RuanFanGuan-1.0.2-unsigned.ipa
+shasum -a 256 RuanFanGuan-1.0.2-unsigned.ipa

@@ -4,7 +4,7 @@ const source=require('node:fs').readFileSync(__dirname+'/../build/combined.js','
 const start=source.lastIndexOf('djInstall();Promise.all([djRestore(),window.DJEjs');
 assert.ok(start>0);
 const probe=new vm.Script(source.slice(0,start)+`
- window.hooks={drawScene,rfSend,rfStream,get state(){return rfState},set active(x){activeJob=x},setPermit(f){frontConfirm=f},setupTavoSDK,djGenerate,djInstall,djNetEvent,djFetch,frontPool,frontRunning,frontReceive,frontTransform,frontHasBlock,frontSections,frontDoc,frontRPC, get last(){return lastPlans},act,quill,world,chosen,liveStep,planRequests,personaInit,
+ window.hooks={rfStreamSafe,rfStreamSummary,drawScene,rfSend,rfStream,get state(){return rfState},set active(x){activeJob=x},setPermit(f){frontConfirm=f},setupTavoSDK,djGenerate,djInstall,djNetEvent,djFetch,frontPool,frontRunning,frontReceive,frontTransform,frontHasBlock,frontSections,frontDoc,frontRPC, get last(){return lastPlans},act,quill,world,chosen,liveStep,planRequests,personaInit,
  get lib(){return lib}, get playing(){return playing}, get doc(){return manuscript},get cast(){return casting},
  setKeys(keys){secrets=keys}};
 })();`,{filename:'dujie-ios.cjs'});
@@ -49,7 +49,7 @@ function setup(handler=()=>reply(manuscript)){
  const {node,document}=dom(),calls=[],saved=[];
  const env={document,Response,Request,ReadableStream,Headers,DOMException,TextDecoder,TextEncoder,URL,AbortController,Blob,atob,btoa,crypto:global.crypto,clearTimeout,setTimeout:(f,ms,...a)=>setTimeout(f,ms,...a).unref(),
   localStorage:{setItem:(k,v)=>saved.push(v)},
-  fetch:async(url,opts)=>{const call={url,req:JSON.parse(opts.body),auth:opts.headers.Authorization,signal:opts.signal};calls.push(call);return handler(call,calls.length)}};
+  fetch:async(url,opts)=>{const call={url,req:JSON.parse(opts.body),accept:opts.headers.Accept,auth:opts.headers.Authorization,signal:opts.signal};calls.push(call);return handler(call,calls.length)}};
  env.window=env;probe.runInNewContext(env,{timeout:3000});
  const h=env.hooks;h.personaInit();
  Object.assign(h.lib.api,{live:true,stream:false,profiles:[0,1,2].map(i=>({name:'接口'+i,url:'https://channel'+i+'.example.test/v1',model:'mock'+i}))});
@@ -214,8 +214,8 @@ test("503 rounds, fixed viewport, user actions, transcript integrity and paging"
  assert.equal(top,h.state.memo.get(0).node);
  assert.match(second.innerHTML,/rf-line rf-mine/);
  assert.equal(h.playing.history[1].input,'你刚才听到了吗？');
- await go('rfMode');node('say').value='雨停了，我俯下身。';await go('send');
- assert.equal(h.playing.history.at(-1).input,'（雨停了，我俯下身。）');
+ assert.doesNotMatch(node('scene').innerHTML,/id="rfMode"/);node('say').value='雨停了，我俯下身。';await go('send');
+ assert.equal(h.playing.history.at(-1).input,'雨停了，我俯下身。');
  assert.match(h.state.memo.get(2).node.innerHTML,/userline"><div data-rf-user="1" class="rf-narration"/);
  const src=h.playing.history.at(-1);
  for(let i=0;i<500;i++)h.playing.history.push({...src,frontKey:'round'+i});
@@ -235,9 +235,9 @@ test('burst of 1500 deltas coalesces, draft and original model responses unaffec
  let renders=0,screen='';
  Object.defineProperty(node('pending'),'textContent',{get(){return screen},set(t){renders++;screen=t}});
  const plans=[{key:'c0',name:'云昭'}];let input='';
- for(let i=0;i<1500;i++){input+='忆';job.parts.set('c0',input);h.rfStream(job,plans,false)}
+ for(let i=0;i<1500;i++){input+='忆';job.parts.set('c0',input);h.rfStream(job,plans)}
  await new Promise(r=>setTimeout(r,118));console.log('1500 deltas =>',renders,'text updates');
- assert(renders<30);assert.equal(job.parts.get('c0').length,1500);assert.equal(screen.length,361)
+ assert(renders<30);assert.equal(job.parts.get('c0').length,1500);assert.equal(screen,input)
 });
 test('model mixture of actions and dialogue leaves wire unchanged',async()=>{
  const text='云昭：她抬起头，低声说：“等我。”\\n裴朔：（点头）好。'.replace('\\n','\n');
@@ -249,3 +249,83 @@ test('model mixture of actions and dialogue leaves wire unchanged',async()=>{
  assert.match(markup,/rf-bubble[^>]+>等我。/);assert.match(markup,/rf-bubble[^>]+>好。/);
  assert.match(markup,/rf-narration[^>]+>点头/);
 });
+
+test('real SSE through active receive and HTML display regex is visible before EOF; no partial is saved',async()=>{
+ let stream;
+ const {node,h,go,calls}=setup(()=>new Response(new ReadableStream({start(c){stream=c}}),{headers:{'content-type':'text/event-stream'}}));
+ h.lib.api.stream=true;
+ h.lib.regexScripts=[
+  {placement:[2],timing:'receive',findRegex:'/受潮/g',replaceString:'沾水'},
+  {placement:[2],timing:'display',findRegex:'/灯光/g',replaceString:'<span>灯火</span>'}
+ ];
+ await go('start');go('skip');
+ const before=h.playing.history.length;
+ const question='我走到船边，低声问道：“什么动静？”';
+ node('say').value=question;
+ const response=go('send');
+ const wait=async predicate=>{
+  for(let i=0;i<120;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,10))}
+  assert.fail('no intermediate delta: '+node('pending').textContent)
+ };
+ const send=(content,finish_reason=null)=>stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({choices:[{index:0,delta:{content},finish_reason}]})+'\n\n'));
+ await wait(()=>stream);
+ assert.equal(calls[0].req.stream,true);
+ assert.equal(calls[0].accept,'text/event-stream');
+ send('<think>不显示');
+ await new Promise(r=>setTimeout(r,85));
+ assert.doesNotMatch(node('pending').textContent,/不显示/);
+ send('</think><div>她提起受潮的灯，灯光摇曳。');
+ await wait(()=>node('pending').textContent.includes('灯火摇曳'));
+ assert.match(node('pending').textContent,/沾水/);
+ assert.doesNotMatch(node('pending').textContent,/不显示|<span|<div/);
+ assert.equal(h.playing.history.length,before);
+ send('云昭轻声道：“跟上。”</div>');
+ await wait(()=>node('pending').textContent.includes('跟上'));
+ assert.equal(h.playing.history.length,before);
+ send('','stop');stream.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));stream.close();
+ await response;
+ const last=h.playing.history.at(-1);
+ assert.equal(last.input,question);
+ assert.match(last.wire[0].content,/沾水的灯，灯光/);
+ const view=h.state.memo.get(before).node.innerHTML;
+ assert.match(view,/rf-bubble[^>]*>跟上。/);
+ assert.match(view,/rf-bubble[^>]*>什么动静？/);
+ assert.doesNotMatch(view,/不显示|front-frame/);
+ assert.match(h.rfStreamSummary(),/3 段/);
+ assert.equal(calls.length,1);
+});
+test('passive HTML footer and counters stay off the feed, while real HTML buttons retain an isolated frame',async()=>{
+ const raw='<style>.novel{color:#322}</style><div class="novel"><p>云昭俯下身，低声说道：&ldquo;先别出声。&rdquo;她抬手指了指河面。</p><hr><small>字数：未知 | 楼层：1 | 校验：未校验</small></div>';
+ const {h,go,node}=setup((c,n)=>reply(n===1?raw:'<section><button>点灯</button></section>'));
+ await go('start');go('skip');
+ node('say').value='什么动静？';await go('send');
+ const current=()=>h.state.memo.get(h.state.count-1).node.innerHTML;
+ assert.match(current(),/rf-bubble[^>]*>先别出声。/);
+ assert.match(current(),/rf-narration[^>]+>云昭俯下身/);
+ assert.match(current(),/rf-narration[^>]+>她抬手指了指河面/);
+ assert.doesNotMatch(current(),/字数|校验|楼层|front-frame|novel/);
+ assert.equal(h.playing.history.at(-1).wire[0].content,raw);
+ node('say').value='我走过去';await go('send');
+ assert.match(current(),/front-message rf-widget/);assert.doesNotMatch(current(),/front-bar|frontSource|frontSwitch/);
+});
+test('multiline JSON and XML are classified before line splitting, original wire remains intact',async()=>{
+ const raw=JSON.stringify({content:[{action:'她收好船票。'},{speaker:'云昭',dialogue:'请上船。'}]},null,2);
+ const {h,go,node}=setup((c,n)=>reply(n===1?raw:'<story>\n<action>灯熄灭了。</action>\n<dialogue name="裴朔">是风。</dialogue>\n</story>'));
+ await go('start');go('skip');
+ node('say').value='我伸手拉住她';await go('send');
+ const view=()=>h.state.memo.get(h.state.count-1).node.innerHTML;
+ assert.match(view(),/rf-narration[^>]+>她收好船票。/);
+ assert.match(view(),/rf-name">云昭[\s\S]*rf-bubble[^>]*>请上船。/);
+ assert.equal(h.playing.history.at(-1).wire[0].content,raw);
+ node('say').value='等一等';await go('send');
+ assert.match(view(),/rf-name">裴朔[\s\S]*rf-bubble[^>]*>是风。/);
+});
+test('code and unfinished marked-up reasoning never become executable streaming nodes',()=>{
+ const {h}=setup();
+ assert.equal(h.rfStreamSafe('<think>保留在隐藏段中'),'');
+ assert.equal(h.rfStreamSafe('<style>body{color:red}</style><div>船慢慢靠岸。<scr'),'船慢慢靠岸。');
+ assert.equal(h.rfStreamSafe('她走上石阶。<script>document.body.innerHTML="test";'),'她走上石阶。');
+ assert.equal(h.rfStreamSafe('{"thinking":"hidden","story":[{"action":"抬头。"},{"dialogue":"你听'),'抬头。\n你听');
+ assert.equal(h.rfStreamSafe('```html\n<p>灯亮了。</p>'),'灯亮了。')
+});
+

@@ -102,11 +102,14 @@ window.__runChatFixture = async () => {
   const initial = running();
   await probe(1);
   const initialFrame = fragments()[0].frame;
-  const line = '你刚才听到了吗？';
-  await frontSubmit(line);
+  const line = '我走到船边，低声问道：“什么动静？”';
+  $('say').value = line;
+  await rfSend();
   await wait(() => plugin.store.sent === line &&
-      [...$('rfFeed').querySelectorAll('.rf-mine .rf-bubble')].some(node => node.textContent.includes(line)),
-      'Missing user message or message:added event');
+      playing.history.at(-1).input === line &&
+      document.querySelector('#rfTurns .rf-turn:last-child .userline .rf-mine .rf-bubble')?.textContent === '什么动静？' &&
+      document.querySelector('#rfTurns .rf-turn:last-child .userline .rf-narration')?.textContent.includes('我走到船边'),
+      'User projection changed the saved input or message:added event');
   if (running() !== initial) throw Error('Chat runtime restarted during send');
   await probe(2);
   if (fragments()[0].frame !== initialFrame) throw Error('Chat iframe replaced during send');
@@ -221,11 +224,13 @@ window.__runChatFixture = async () => {
       if (root.querySelector('.front-bar,.front-inline-title,[data-go="frontExpand"]'))
         throw Error('Extra plugin toolbar in chat');
     }
-    const action = document.querySelector('#rfActions [data-go="plugRun"]');
-    if (!action || !action.getBoundingClientRect().width) throw Error('Missing last message action');
+    if (feed.querySelector('#rfActions,[data-go="plugRun"]')) throw Error('Action row still in the feed');
     const extent = feed.scrollHeight;
+    if ($('rfTray').hidden) $('rfPlus').click();
+    const action = document.querySelector('#rfTray #rfActions [data-go="plugRun"]');
+    if (!action || !action.getBoundingClientRect().width) throw Error('Missing last message action');
     action.click();
-    await ready(() => mode(ui())==='panel' && screen.store.preview?.count===count && hit()===retained,
+    await ready(() => $('rfTray').hidden && mode(ui())==='panel' && screen.store.preview?.count===count && hit()===retained,
       'Single action did not open the panel');
     const panel = retained.getBoundingClientRect();
     if (panel.width<innerWidth*.85 || panel.height<innerHeight*.85) throw Error('Clipped plugin panel '+panel.width+' × '+panel.height);
@@ -241,5 +246,74 @@ window.__runChatFixture = async () => {
   await verifySurface(2);
   pluginStop(screen.id);
   if (live().length || retained.isConnected) throw Error('Floating panel leaked after plugin stop');
-  return 'OK · .tpg · permission digest · chat:opened · htmlFragments DOM + metadata · startup relay · message:added · retained iframe · automatic activation · remembered and revoked permission · stop · one tap full viewport · no blank attachment or toolbar · retained floating control';
+
+  // Exercise the real feed with disposable wire messages. No network, generation,
+  // persistence, or hooks are used while the synthetic live turn is in memory.
+  const session = playing;
+  const length = session.history.length;
+  const wasLive = session.live;
+  const plans = [{key:session.ids[0], name:char(session.ids[0]).name, stream:true}];
+  const job = {plans, input:'我抬起头。', ctrl:new AbortController(), parts:new Map(), done:new Map(), errs:new Map()};
+  const append = content => {
+    session.history.push({input:'', frontKey:uid(), actors:[0], choices:[],
+      lines:[{speaker:0, text:content}], wire:[{role:'assistant',content}]});
+    drawScene();
+    return $('rfTurns').lastElementChild;
+  };
+  try {
+    session.live = true;
+    activeJob = job;
+    drawScene();
+    const chunk = '<think>暂时不显示</think><div>她抬起头，低声说：“留步。”';
+    const partial = async (raw, expected) => {
+      job.parts.set(plans[0].key, raw);
+      rfStream(job, plans);
+      await wait(() => $('pending')?.textContent.includes(expected), 'Partial text hidden until completion '+expected);
+      const pending = $('pending');
+      if (/暂时不显示|<\/?(?:think|div)>/.test(pending.textContent) ||
+          pending.querySelector('iframe,script') || session.history.length!==length || job.done.size)
+        throw Error('Live preview leaked markup, executed a frame or committed early');
+    };
+    await partial(chunk, '留步');
+    await partial(chunk+'她走上石阶。</div>', '石阶');
+    activeJob = null;
+    drawScene();
+    if ($('pending')) throw Error('Stale streaming preview');
+
+    const raw = '<style>.novel{color:#322}</style><div class="novel"><p>云昭俯下身，低声说道：“先别出声。”她抬手指了指河面。</p>' +
+      '<hr><small>字数：未知 | 楼层：1 | 校验：未校验</small></div>';
+    const story = append(raw);
+    const dialogue = story.querySelector('.rf-peer .rf-bubble');
+    const prose = [...story.querySelectorAll('.rf-narration')].map(el=>el.textContent).join('');
+    if (dialogue?.textContent !== '先别出声。' || !prose.includes('俯下身') || !prose.includes('指了指河面') ||
+        prose.includes('先别出声') || story.querySelector('iframe,.front-bar,style,script') ||
+        /字数|楼层|校验|novel/.test(story.textContent))
+      throw Error('Failed passive HTML projection · '+story.textContent.slice(0,150));
+    if (session.history.at(-1).wire[0].content !== raw) throw Error('Display altered the source');
+
+    const widget = append('<section><button id="light">点灯</button>' +
+      '<script>document.getElementById("light").onclick = () => document.body.textContent = "灯亮了"<\/script></section>');
+    const frame = widget.querySelector('iframe');
+    if (!frame?.hasAttribute('sandbox') || widget.querySelector('.front-bar,[data-go="frontSwitch"],[data-go="frontSource"]'))
+      throw Error('Interactive card missing sandbox or showing toolbar');
+    await wait(() => [...frontPool.values()].some(c => c.frame === frame && c.ready), 'Interactive card failed to initialize');
+    const card = frame.closest('[data-front]');
+    const shrink = card.querySelector('[data-go="frontExpand"]');
+    if (!shrink || shrink.getClientRects().length) throw Error('Fullscreen control visible inline');
+    frontHub();
+    const control = name => [...$('dialog').querySelectorAll('[data-go]')].find(
+      button => button.dataset.go === name && button.dataset.id === card.dataset.front);
+    if (!control('frontSource') || !control('frontSwitch') || !control('frontExpand'))
+      throw Error('Message controls not available in the plugin hub');
+    control('frontExpand').click();
+    if (!$('overlay').hidden || !shrink.getClientRects().length) throw Error('Unable to exit full screen');
+    shrink.click();
+    if (shrink.getClientRects().length || !frame.isConnected) throw Error('Interactive card lost on collapse');
+  } finally {
+    activeJob = null;
+    session.history.length = length;
+    session.live = wasLive;
+    drawScene();
+  }
+  return 'OK · .tpg · permission digest · chat:opened · htmlFragments DOM + metadata · startup relay · message:added · retained iframe · automatic activation · remembered and revoked permission · stop · one tap full viewport · no blank attachment or toolbar · retained floating control · mixed user speech · live partials · passive prose · sandboxed widget';
 };

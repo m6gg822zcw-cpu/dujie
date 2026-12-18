@@ -4,7 +4,7 @@ body.play .backdrop{mask-image:none!important;-webkit-mask-image:none!important;
 body.play:not(:has(#scene.rf-custom)) .backdrop{background-position:64% center}
 body.play #scene{--rf-gold:#f3d8a5;--rf-light:#fff5df;color:var(--rf-light);animation:none;top:var(--rf-top,0);bottom:auto;height:var(--rf-height,100%);min-height:0;background:linear-gradient(#021321de 0%,#03152162 15%,#04192a18 32%,#0217284a 55%,#031323aa 86%,#031321e8);font-family:var(--sans)}
 #scene button{letter-spacing:normal;touch-action:manipulation}
-#scene :is(.rf-icon,.rf-choice,.rf-send,#rfPlus,#rfMode):active{filter:brightness(1.32)}
+#scene :is(.rf-icon,.rf-choice,.rf-send,#rfPlus):active{filter:brightness(1.32)}
 #scene .rf-head{display:flex;flex:none;align-items:center;gap:6px;min-height:69px;width:min(100%,800px);margin-inline:auto;padding:calc(13px + env(safe-area-inset-top)) 14px 11px}
 .rf-title{min-width:0;flex:1;line-height:1.42;padding-left:3px;text-shadow:0 2px 5px #031423}
 #rfName,#rfPlace{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -54,8 +54,6 @@ body.play #scene{--rf-gold:#f3d8a5;--rf-light:#fff5df;color:var(--rf-light);anim
 .rf-field:focus-within{border-color:#e2c796ab}
 #scene #say{display:block;min-height:38px;height:38px;max-height:104px;resize:none;min-width:0;flex:1;background:none;outline:none;border:0;box-shadow:none;padding:7px 1px 7px 9px;border-radius:0;font:400 16px/24px var(--sans);color:#fff5e2;white-space:pre-wrap;overflow-wrap:anywhere}
 #scene #say::placeholder{color:#aebcca;font-size:15px}
-#rfMode{height:30px;margin:4px 3px 4px 0;padding:0 8px;border-radius:8px;font-size:13px;color:#e0cdab;background:#f6dfac14}
-#rfMode[aria-pressed=true]{background:#e6cb9b;color:#402c25}
 #scene .rf-send{height:45px;min-width:45px;padding:0 10px;display:grid;place-items:center;margin-bottom:1px;background:linear-gradient(145deg,#c95443,#8e262e);border:1px solid #eba07f88;border-radius:13px;color:#fff3d6;font-size:15px}
 #rfSend .i{width:23px;height:23px}
 #scene #rfStop{background:#8b3838}
@@ -115,8 +113,15 @@ body.play #scene{--rf-gold:#f3d8a5;--rf-light:#fff5df;color:var(--rf-light);anim
 #rfActions .plug-links{margin:0;padding:0;justify-content:flex-end}
 #rfActions .plug-run{min-height:34px;font-size:13px;padding:5px 11px;line-height:1.4}
 #rfActions .plug-run img{height:17px;width:17px}
-#rfActions:not(:empty){padding-right:64px}
 body.play .specks{animation:none}
 #overlay,.frontPermit::backdrop{-webkit-backdrop-filter:none;backdrop-filter:none}
 @media(prefers-reduced-motion:reduce){#scene *,#overlay,#dialog,.backdrop,#app *{animation-duration:0s!important;transition-duration:0s!important}}
 
+#rfTray #rfActions{grid-column:1/-1}
+#rfTray #rfActions .plug-quick,#rfTray #rfActions .plug-links{justify-content:center;margin:0;flex-wrap:wrap}
+#rfTray #rfActions .plug-run{flex-direction:row;min-height:40px}
+#rfTray #rfActions .i{background:none;padding:0;width:18px;height:18px}
+#scene .rf-widget:not(.front-large)>.rf-shrink{display:none}
+#scene .rf-widget>.rf-shrink{align-self:flex-end;margin:6px 0 0;padding:8px 14px;border-radius:12px;color:var(--rf-gold);background:#0c2537}
+#scene .rf-narration{color:#fff9e9;text-shadow:0 1px 3px #000}
+#scene .rf-narration.rf-long{width:min(98%,34em);text-align:start;line-height:1.8;padding:10px 14px;background:#081e2edb;border-radius:12px}

@@ -93,12 +93,6 @@ function rfCleanSlot(c){
 }
 function frontSceneSlots(s){
  if(!s||!$('rfFeed'))return;
- const current=rfState?.end===s.history.length;
- const actions=$('rfActions');
- if(actions){
-  const html=current&&s.history.length&&!activeJob&&!failed?pluginShortcuts('character','lastMessageActions'):'';
-  if(actions._html!==html){actions.innerHTML=html;actions._html=html}
- }
  const existing=new Map();
  for(const c of [...frontPool.values()])if(c.s===s&&c.slotKey){
   if(!c.box?.isConnected)frontDispose(c);else existing.set(c.slotKey,c)

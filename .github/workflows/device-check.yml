@@ -32,7 +32,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: RuanFanGuan-iOS-unsigned
-          path: build/RuanFanGuan-1.0.1-unsigned.ipa
+          path: build/RuanFanGuan-1.0.2-unsigned.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

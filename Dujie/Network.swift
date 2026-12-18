@@ -122,6 +122,16 @@ private enum DJHTTPPolicy {
                 request.httpBody = Data(text.utf8)
             }
         }
+        // Compression intermediaries can withhold small SSE events until an
+        // entire block is ready. Negotiate uncompressed data only for streams.
+        if request.value(forHTTPHeaderField: "Accept")?.lowercased() == "text/event-stream" {
+            if request.value(forHTTPHeaderField: "Accept-Encoding") == nil {
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            }
+            if request.value(forHTTPHeaderField: "Cache-Control") == nil {
+                request.setValue("no-cache, no-transform", forHTTPHeaderField: "Cache-Control")
+            }
+        }
         return request
     }
 
@@ -176,6 +186,7 @@ private final class DJHTTPStream: NSObject, URLSessionDataDelegate, @unchecked S
     private let blockSize = 96 * 1024
     private var session: URLSession?
     private var receivedHeaders = false
+    private var eventStream = false
     private var ended = false
     private var flushPending = false
     private var count = 0
@@ -257,6 +268,8 @@ private final class DJHTTPStream: NSObject, URLSessionDataDelegate, @unchecked S
                   !DJHTTPPolicy.privateResponseHeaders.contains(name.lowercased()) else { continue }
             fields[name] = text
         }
+        eventStream = http.mimeType?.lowercased() == "text/event-stream" ||
+            dataTask.originalRequest?.value(forHTTPHeaderField: "Accept")?.lowercased() == "text/event-stream"
         receivedHeaders = true
         send(.headers(http.statusCode, fields))
         completionHandler(.allow)
@@ -270,10 +283,12 @@ private final class DJHTTPStream: NSObject, URLSessionDataDelegate, @unchecked S
         }
         count += data.count
         buffer.append(data)
-        if buffer.count >= blockSize { flush() }
+        // Send the first bytes immediately. Coalesce follow-up fragments while
+        // keeping the deadline fixed even if more packets arrive continuously.
+        if buffer.count >= blockSize || (eventStream && count == data.count) { flush() }
         if !buffer.isEmpty && !flushPending {
             flushPending = true
-            queue.asyncAfter(deadline: .now() + .milliseconds(40)) { [weak self] in
+            queue.asyncAfter(deadline: .now() + .milliseconds(eventStream ? 24 : 40)) { [weak self] in
                 guard let self = self else { return }
                 self.flushPending = false
                 self.flush()

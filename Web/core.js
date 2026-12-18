@@ -1550,6 +1550,7 @@
     if (chat) {
       if (!body || typeof body !== 'object' || Array.isArray(body)) fail('缺少有效请求体。');
       opt.headers['Content-Type'] = 'application/json';
+      if (body.stream) opt.headers.Accept = 'text/event-stream';
       try { opt.body = JSON.stringify(body); }
       catch { fail('请求体无法序列化为 JSON。'); }
     }
@@ -1830,6 +1831,7 @@
       if(!body||typeof body!=='object'||Array.isArray(body))fail('缺少有效的原生请求体。');
       if(!(g?body.contents:body.messages)?.length)fail('原生接口至少需要一条对话消息。');
       headers['Content-Type']='application/json';
+      if(stream)headers.Accept='text/event-stream';
       try{init.body=JSON.stringify(body)}catch{fail('请求体无法序列化。')}
       guard(init.body);
     }
@@ -3937,20 +3939,17 @@ async function liveStep(input,retry=false){
  }
  if(!retry)failed=null;
  const job={plans,input,ctrl:new AbortController(),done:retry?failed.done:new Map(),parts:new Map(),errs:new Map()};
+ job.stats=new Map(plans.map(p=>[p.key,{name:p.name,stream:p.stream,events:0}]));
  activeJob=job;lastPlans=plans;failed=null;
  drawScene();
- const holdRaw=hasRxRules()&&typeof regexActive==='function'&&plans.some(p=>{
-   const scope=scriptScope(s,p.key==='joint'?s.ids.map(char):[char(p.key)],input);
-   return regexActive('assistant','display',scope)||regexActive('assistant','receive',scope)
- });
- function interim(){rfStream(job,plans,holdRaw)}
+ function interim(){rfStream(job,plans)}
  interim();
  const todo=plans.filter(p=>!job.done.has(p.key));
  async function runner(){
  while(todo.length&&!job.ctrl.signal.aborted){
  const p=todo.shift();
  try{
- const res=await DJProvider.request({provider:p.provider,stream:p.stream,model:p.model,url:p.url,key:secrets[p.index]||'',body:p.body,signal:job.ctrl.signal,onDelta:(_,full)=>{job.parts.set(p.key,full);interim()}});
+ const res=await DJProvider.request({provider:p.provider,stream:p.stream,model:p.model,url:p.url,key:secrets[p.index]||'',body:p.body,signal:job.ctrl.signal,onDelta:(_,full)=>{rfReceiveDelta(job,p,full);interim()}});
  job.done.set(p.key,frontHooks(s,'generate').length?await pluginFinish(s,p,res):res)
  }catch(e){frontReport(s,p,job.ctrl.signal.aborted);job.errs.set(p.key,e.message)}
  interim()
@@ -4026,7 +4025,7 @@ function sceneTurn(s,r,offset=0,budget=scriptBudget()){
  if(!r)return r;
  // Old snapshots may have split fenced markup into lines. Their wire copy
  // is still intact, so reassemble it for presentation when appropriate.
- const hasDocument=r.wire?.some(m=>containsFront(m.content));
+ const hasDocument=r.wire?.some(m=>containsFront(m.content)||rfStoryEnvelope(m.content));
  const hidden=Object.values(r.frontRows||{}).some(m=>m.hidden);
  if(!hasRxRules()&&!hasDocument&&!hidden)return r;
  const wire=wireRows(s,r),scope={...scriptScope(s,s.ids.map(char),r.input,wire),budget};
@@ -4038,6 +4037,10 @@ function sceneTurn(s,r,offset=0,budget=scriptBudget()){
   const body=wireBody(s,r,i,m.content);
   const content=scriptDisplay(s,body,'assistant',depth,who?.nickname||who?.name,actorScope);
   if(!content.trim())return [];
+  if(rfStoryEnvelope(content)){
+   const speaker=who?s.ids.indexOf(who.id):r.initial?r.lines[0]?.speaker??-1:s.ids.length===1?0:-1;
+   return [{text:content,speaker,wireIndex:i,depth}]
+  }
   if(containsFront(content)){
    return wireLines(s,r,i,content).map(l=>({...l,wireIndex:i,depth}))
   }
@@ -6867,6 +6870,7 @@ function pluginAct(go,id,el){
  if(go==='plugInstall')return plugInstall();
  if(go==='plugCheck'){el.setAttribute('aria-pressed',String(el.getAttribute('aria-pressed')!=='true'));return}
  if(go==='plugRun'){
+  if(el?.closest?.('#rfTray'))rfMenu(true);
   const [pid,kind,actionId]=JSON.parse(id),p=plugById(pid);
   if(!p?.enabled||!pluginActions(p).some(a=>a.id===actionId&&a.kind===kind))return toast('该入口已停用');
   return pluginLaunch(pid,kind,actionId)
@@ -7583,6 +7587,7 @@ function frontFrame(src,meta={},extra={}){
  const c={src,meta,id,kind,run:kind!=='message'||frontTrust&&!frontPaused,s:meta.s||null,...extra};
  frontPool.set(id,c);
  if(kind==='plugin')return `<section class="front-frame front-plugin" data-rf-surface="pending" data-front="${id}"><div class="front-mount"></div></section>`;
+ if(kind==='message'&&meta.view==='scene')return `<section class="front-frame front-message rf-widget" data-front="${id}"><div class="front-mount"></div>${btn('frontExpand','收起','rf-shrink',id)}</section>`;
  const switcher=kind==='message'?btn('frontSwitch',c.run?'停用 JS':'运行 JS','link',id):'';
  return `<section class="front-frame front-${kind}" data-front="${id}"><div class="front-mount"></div><div class="front-bar"><span class="front-status">加载中…</span>${switcher}${kind==='message'?btn('frontSource','源码','link',id):''}${btn('frontExpand','展开','link',id,'eye')}</div></section>`
 }
@@ -7662,6 +7667,17 @@ function frontAttach(){
  if(draft)draft.oninput=()=>{if(s&&$('say'))$('say').value=draft.value;else frontDummy=draft.value};
  frontMount($('dialog'))
 }
+function rfPageControls(s){
+ if(!s)return '';
+ const items=[];
+ for(const c of frontPool.values()){
+  if(c.kind!=='message'||c.meta?.view!=='scene'||c.s!==s||c.dead||!c.box?.isConnected)continue;
+  const title='第 '+(c.meta.roundIndex+1)+' 幕 · '+c.title;
+  items.push('<div class="row front-line"><b>'+esc(title)+'</b><div class="front-controls">'+
+    btn('frontSwitch',c.run?'停用 JS':'运行 JS','link',c.id)+btn('frontSource','源码','link',c.id)+btn('frontExpand','全屏','link',c.id)+'</div></div>')
+ }
+ return items.length?'<h3>聊天中的交互页面</h3>'+items.reverse().join(''):''
+}
 function frontHub(){
  const count=plugPackages().filter(p=>p.enabled).length;
  const active=frontSession();
@@ -7672,6 +7688,7 @@ function frontHub(){
  modal('前端与插件','puzzle',`<div class="front-nav">
  ${btn('plugPanel','Tavo 插件'+(count?' · '+count:''),'pill gold','','puzzle')+btn('regex','正则脚本','pill','','edit')+btn('frontLab','前端试验台','pill','','code')}</div>
  ${shortcuts?'<div class="front-quick">'+shortcuts+'</div>':''}
+ ${rfPageControls(active)}
  ${toggle('frontHtml',!lib.frontOff,'渲染 HTML 与 CSS','用于消息正文和正则替换结果。')}
  ${toggle('frontJs',frontTrust,'自动运行消息脚本','仅对本次打开有效。只为可信内容开启。')}
  <div class="front-demo-title"><b>交互示例</b>${btn('frontDemo','查看代码','link','','code')}</div>
@@ -7778,10 +7795,10 @@ function frontAct(go,id,el){
   const x=frontPool.get($('dialog').querySelector('[data-front]').dataset.front);x.run=!x.run;frontReload(x);el.textContent=x.run?'停止脚本':'运行 JavaScript';return
  }
  case 'frontReturn':return frontBack?frontBack():frontHub();
- case 'frontSwitch':if(c){c.run=!c.run;frontReload(c)}return;
+ case 'frontSwitch':if(c){if(c.meta.view==='scene')close();c.run=!c.run;frontReload(c)}return;
  case 'frontSource':if(c)return modal('消息源码','code',`<pre class="front-raw">${esc(c.raw)}</pre><div class="actionbar">${btn(c.meta.view==='log'?'log':'close','返回')+btn('frontEditSource','导入试验台','pill gold')}</div><textarea hidden id="frontSrc">${esc(c.raw)}</textarea>`);return;
  case 'frontEditSource':return frontLab({html:$('frontSrc').value,css:'',js:''});
- case 'frontExpand':if(c){const full=c.box.classList.toggle('front-large');el.textContent=full?'收起':'展开';if(!full)c.box.scrollIntoView({block:'nearest'})}return
+ case 'frontExpand':if(c){if(c.meta.view==='scene'&&!c.box.classList.contains('front-large'))close();const full=c.box.classList.toggle('front-large');if(c.meta.view!=='scene')el.textContent=full?'收起':'展开';if(!full)c.box.scrollIntoView({block:'nearest'})}return
  }
 }
 

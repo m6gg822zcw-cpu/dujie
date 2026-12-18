@@ -75,10 +75,10 @@ function rfAvatar(c,index,ctx){
  ctx.avatars.set(index,node);return node
 }
 function rfTalk(ctx,part,row){
- const mine=part.speaker===-2,c=mine?ctx.me:part.speaker===-3?{name:'未署名'}:ctx.actors[part.speaker];
- if(!c||part.speaker===-1)return '<div '+row+' class="rf-narration" aria-label="旁白">'+esc(part.text)+'</div>';
+ const mine=part.speaker===-2,c=mine?ctx.me:part.speaker===-3?{name:part.name||'未署名'}:ctx.actors[part.speaker];
+ if(!c||part.speaker===-1)return '<div '+row+' class="rf-narration'+(part.text.length>80?' rf-long':'')+'" aria-label="旁白">'+esc(part.text)+'</div>';
  const name=esc(c.nickname||c.name);
- return '<div class="rf-line '+(mine?'rf-mine':'rf-peer')+'" '+row+'>'+rfAvatar(c,part.speaker,ctx)+
+ return '<div class="rf-line '+(mine?'rf-mine':'rf-peer')+'" '+row+'>'+rfAvatar(c,part.speaker===-3?'guest:'+c.name:part.speaker,ctx)+
   '<div class="rf-content">'+(mine?'':'<div class="rf-name">'+name+'</div>')+
   '<div class="rf-bubble" dir="auto">'+esc(part.text)+'</div></div></div>'
 }
@@ -86,25 +86,27 @@ function rfContext(s){
  const p=personaRaw(s.identity);
  return {s,actors:s.ids.map(id=>char(id)||{name:'旅人'}),me:{name:s.name,face:p?.face,avatar:p?.avatar},avatars:rfState?.s===s?rfState.avatars:new Map(),theme:djThemeCurrent(s)}
 }
-function rfParts(ctx,text,speaker,choice=false){
- if(!text?.trim())return [];
- if(choice&&!/[「“"『]/.test(text))return [{speaker:-1,text}];
- return djSplitSpeech(text,{actors:ctx.actors,user:ctx.s.name,speaker,local:!ctx.s.live})
-}
 function rfRenderTurn(ctx,idx,r,offset,open=true,info=null){
  const {s}=ctx;
  function message(text,user,who,i,j,depth,layout){
   if(!text?.trim())return '';
   const row=user?'data-rf-user="1"':'data-message-row="'+j+'"';
   const stage=user?'user':'assistant';
-  let html='';
-  const block=containsFront(text);
-  if(info&&!lib.frontOff&&(block||ctx.theme))info.interactive=true;
-  if(!lib.frontOff&&(block||ctx.theme)&&open)html=renderFrame(text,s,idx,stage,who,depth,i,'scene',j);
-  if(!html&&block&&!lib.frontOff&&!open)html=btn('rfOpen','查看交互消息','rf-open',idx,'code');
-  if(!html&&layout)html=rxLayout(text);
-  if(html)html='<div class="rf-rich" '+row+'>'+html+'</div>';
-  else html=rfParts(ctx,text,who,user&&!s.live&&s.history[idx-1]?.choices?.includes(text)).map(v=>rfTalk(ctx,v,row)).join('');
+  const choice=user&&!s.live&&s.history[idx-1]?.choices?.includes(text);
+  const parts=rfParts(ctx,text,who,choice);
+  let folded=false;
+  const html=parts.map(v=>{
+   if(!v.widget)return rfTalk(ctx,v,row);
+   if(!lib.frontOff&&info)info.interactive=true;
+   if(!lib.frontOff&&!open){
+    if(folded)return '';
+    folded=true;return btn('rfOpen','查看交互消息','rf-open',idx,'code')
+   }
+   const frame=!lib.frontOff&&renderFrame(v.text,s,idx,stage,who,depth,i,'scene',j);
+   if(frame)return '<div class="rf-rich" '+row+'>'+frame+'</div>';
+   const plain=rfStoryPlain(v.text);
+   return plain?rfTalk(ctx,{text:plain,speaker:-1},row):''
+  }).join('');
   return user?'<div class="userline">'+html+'</div>':html
  }
  let out=message(r.input,true,-2,0,-1,offset+(r.wire?.length??1),r.inputLayout);
@@ -123,13 +125,12 @@ function rfShell(){
  <button class="rf-icon" data-go="rfOptions" aria-label="聊天设置">${ic('tune')}</button></header>
  <div id="rfPluginState" role="status"></div>
  <div class="rf-body"><section id="rfFeed" class="script rf-feed" role="log" aria-label="聊天记录" aria-live="off" tabindex="0">
- <div id="rfPrevious"></div><div id="rfPluginTop"></div><div id="rfTurns"></div><div id="rfActions"></div><div id="rfWait"></div><div id="rfNewer"></div><div id="rfPluginBottom"></div>
+ <div id="rfPrevious"></div><div id="rfPluginTop"></div><div id="rfTurns"></div><div id="rfWait"></div><div id="rfNewer"></div><div id="rfPluginBottom"></div>
  </section><button id="rfTail" data-go="rfLatest" hidden>${ic('down')}回到最新</button></div>
  <footer class="rf-footer"><div id="rfChoices"></div>
  <div class="rf-compose" id="rfCompose">
  <button data-go="rfTray" id="rfPlus" aria-label="更多工具" aria-expanded="false">${ic('feather')}</button>
- <div class="rf-field"><textarea rows="1" id="say" placeholder="说点什么…" aria-label="消息或动作" autocomplete="off" maxlength="16000" enterkeyhint="send"></textarea>
- <button id="rfMode" aria-label="切换旁白输入" aria-pressed="false" data-go="rfMode">旁白</button></div>
+ <div class="rf-field"><textarea rows="1" id="say" placeholder="说话或描述动作…" aria-label="消息或动作" autocomplete="off" maxlength="16000" enterkeyhint="send"></textarea></div>
  <button data-go="send" class="rf-send" id="rfSend" aria-label="发送">${ic('send')}</button>
  <button data-go="stop" class="rf-send" id="rfStop" hidden>停止</button></div>
  <div id="rfTray" hidden></div></footer>`
@@ -142,7 +143,7 @@ function rfOptions(){
  const names=s.ids.map(id=>esc(char(id)?.name||'旅人')).join('、');
  modal('聊天设置','tune','<p class="hint">'+esc(djCatWorld(s).name)+'　·　'+esc(s.live?lib.api.multi?'多 API':'单 API':'本地试演')+'</p>'+
   '<p class="rf-people">'+names+'</p><div class="rf-menu">'+rfToolButtons().map(([k,v,ic])=>btn('rfTool',v,'',k,ic)).join('')+'</div>'+
-  '<p class="hint">说话用引号标出，动作可以写在括号或星号里。点输入框旁的「旁白」，下一次发送会自动在文字外加全角括号。</p>')
+  rfStreamSummary()+'<p class="hint">直接写下想说的话和动作，发送后会自动分开显示。拿不准时，可以用引号标明台词。</p>')
 }
 function rfMenu(closeIt=false){
  const tray=$('rfTray'),trigger=$('rfPlus');if(!tray)return;
@@ -150,15 +151,12 @@ function rfMenu(closeIt=false){
  tray.hidden=closeIt||!tray.hidden;
  trigger?.setAttribute('aria-expanded',String(!tray.hidden));
  if(!tray.hidden){
-  $('say')?.blur?.();tray.innerHTML=rfToolButtons().map(([k,v,ic])=>btn('rfTool',v,'',k,ic)).join('')
+  $('say')?.blur?.();
+  const current=rfState?.end===playing.history.length&&playing.history.length&&!activeJob&&!failed;
+  const actions=current?pluginShortcuts('character','lastMessageActions'):'';
+  tray.innerHTML='<div id="rfActions">'+actions+'</div>'+rfToolButtons().map(([k,v,ic])=>btn('rfTool',v,'',k,ic)).join('')
  }
  rfScrollEnd()
-}
-function rfSetMode(on){
- const mode=$('rfMode'),say=$('say');
- if(!mode||!say)return;
- mode.setAttribute('aria-pressed',String(on));
- say.placeholder=on?'描述动作或场景…':playing.live&&lib.api.multi&&lib.api.reply==='mention'?'@角色名 说点什么…':'说点什么…'
 }
 function rfFit(){
  const st=rfState;
@@ -235,12 +233,13 @@ function rfInit(s){
   rfState.nativeFit=true;say.style.setProperty('field-sizing','content');say.style.height='auto';say.style.overflowY='auto'
  }else say.addEventListener('input',rfFit);
  say.addEventListener('focus',()=>{rfMenu(true);rfFit();rfScrollEnd()});
- rfSetMode(false);rfViewport();
+ if(s.live&&lib.api.multi&&lib.api.reply==='mention')say.placeholder='@角色名 说话或描述动作…';
+ rfViewport();
  window.visualViewport?.addEventListener('resize',rfViewport);
  window.visualViewport?.addEventListener('scroll',rfViewport);
  if(typeof ResizeObserver!=='undefined'){
   rfResize=new ResizeObserver(()=>rfScrollEnd());
-  for(const node of [$('rfTurns'),$('rfWait'),$('rfPluginTop'),$('rfPluginBottom'),$('rfActions'),sc])rfResize.observe(node)
+  for(const node of [$('rfTurns'),$('rfWait'),$('rfPluginTop'),$('rfPluginBottom'),sc])rfResize.observe(node)
  }
 }
 
@@ -291,7 +290,7 @@ function rfBusy(ctx,job){
  if(!job){panel.replaceChildren();return}
  const s=ctx.s;
  const input=scriptDisplay(s,receiveInput(s,job.input||'').input,'user');
- const question=rfParts(ctx,input,-2).map(x=>rfTalk(ctx,x,'')).join('');
+ const question=rfParts(ctx,input,-2).map(x=>x.widget?'':rfTalk(ctx,x,'')).join('');
  let status='<div id="pending" role="status">正在输入…</div>';
  if(failed&&!activeJob){
   const feedback=failed.plans.map(p=>{
@@ -305,24 +304,6 @@ function rfBusy(ctx,job){
    '<div class="rf-retry">'+btn('resetTurn','返回编辑','')+btn('api','调整接口','')+btn('retry','重试失败角色','')+'</div></div>'
  }
  panel.innerHTML=question+status
-}
-function rfStream(job,plans,holdRaw){
- if(rfStreamTimer||activeJob!==job)return;
- const paint=()=>{
-  rfStreamTimer=0;if(activeJob!==job)return;
-  const el=$('pending');if(!el)return;
-  rfNextStream=Date.now()+74;
-  const text=plans.map(p=>{
-   const err=job.errs.get(p.key),done=job.done.has(p.key);
-   const partial=holdRaw||err?'':job.done.get(p.key)?.text||job.parts.get(p.key)||'';
-   const content=partial.length>360?'…'+partial.slice(-360):partial;
-   const msg=err||(holdRaw||/<(?:script|style|html|div|!doctype)\b|```/i.test(content)?(done?'已收到回复':'正在整理回复…'):(content||'正在输入…'));
-   return (plans.length>1?p.name+'　':'')+msg
-  }).join('\n');
-  if(el.textContent!==text){el.textContent=text;if(!rfResize)rfScrollEnd()}
- };
- if(Date.now()>=rfNextStream)paint();
- else rfStreamTimer=setTimeout(paint,rfNextStream-Date.now())
 }
 function drawScene(page=null){
  const s=playing;if(!s)return;
@@ -343,12 +324,13 @@ function drawScene(page=null){
  const changed=rfDisplayChanged(st,ctx,w),scene=$('scene');
  if(st.custom!==!!s.chatBackground)scene.classList.toggle('rf-custom',st.custom=!!s.chatBackground);
  if(started||localPost){
-  $('say').value='';rfSetMode(false);rfFit();rfMenu(true)
+  $('say').value='';rfFit();rfMenu(true)
  }
  if(st.job!==job||st.failed!==failed){
   clearTimeout(rfStreamTimer);rfStreamTimer=0;rfNextStream=0;
   if(!job||!st.job||failed||st.failed||job.input!==st.job.input)rfBusy(ctx,job)
  }
+ if(job?.stats)st.delivery=job.stats;
  st.job=job;st.failed=failed;st.active=!!activeJob;
  // Chat plugin frames are reconciled by identity, outside the turn renderer.
  if(!job||fresh||page||n!==prev||!isLast||changed||st.end!==n)rfUpdateTurns(ctx,range,changed);
@@ -358,7 +340,7 @@ function drawScene(page=null){
   st.controls=controls;
   $('rfCompose').hidden=!!failed&&!activeJob;
   $('rfSend').hidden=!!activeJob;$('rfStop').hidden=!activeJob;
-  $('say').disabled=!!activeJob;$('rfMode').disabled=!!activeJob;$('rfPlus').disabled=!!activeJob
+  $('say').disabled=!!activeJob;$('rfPlus').disabled=!!activeJob
  }
  const r=s.history.at(-1);
  const choices=!job&&lib.prefs.choices&&r?.choices?.length?r.choices.map((label,i)=>btn('choose',label,'rf-choice',i)).join(''):'';
@@ -375,10 +357,8 @@ function drawScene(page=null){
 }
 async function rfSend(){
  const field=$('say'),raw=field.value.trim();if(!raw)return toast('请输入一句话或一个动作');
- const action=$('rfMode')?.getAttribute('aria-pressed')==='true';
- const phrase=action&&!/^(?:（[\s\S]*）|\([\s\S]*\)|\*[\s\S]*\*)$/.test(raw)?'（'+raw+'）':raw;
- if(phrase.length>16000)return toast('请缩短消息');
- return frontSubmit(phrase)
+ if(raw.length>16000)return toast('请缩短消息');
+ return frontSubmit(raw)
 }
 function rfAct(go,id){
  const s=playing,st=rfState;if(!st||!s)return;
@@ -398,9 +378,6 @@ function rfAct(go,id){
  }
  if(go==='rfOptions')return rfOptions();
  if(go==='rfTray')return rfMenu();
- if(go==='rfMode'){
-  rfSetMode($('rfMode').getAttribute('aria-pressed')!=='true');$('say').focus();return
- }
  if(go==='rfTool'&&rfToolButtons().some(row=>row[0]===id)){
   close();rfMenu(true);return invoke(id,'')
  }

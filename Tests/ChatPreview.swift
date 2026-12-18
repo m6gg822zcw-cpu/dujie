@@ -146,17 +146,22 @@ import WebKit
           check(one('#rfFeed')?.contains(one(peer)) && one('#rfFeed').contains(one(narration)), 'Opening outside chat feed');
           const before = all(peer).length;
           const input = one('#say'), send = one('#scene [data-go="send"]');
-          const question = '你刚才听到了吗？';
-          input.value = question;
+          check(!one('#rfMode') && !one('#rfFeed .front-bar'), 'Unexpected manual mode or frontend controls');
+          const question = '你也听到了吗？';
+          input.value = '我走到船边，低声说：“'+question+'”';
           input.dispatchEvent(new Event('input',{bubbles:true}));
           check(visible(send) && !send.disabled, 'Send control unavailable');
           send.click();
-          await wait(() => all(mine).some(row => text(row).includes(question)) && all(peer).length>before,'Reply not received');
+          await wait(() => all(mine).some(row => text(row)===question) && all(peer).length>before,'Reply not received');
+          const userLine = all(mine).find(row => text(row)===question);
+          const action = userLine.closest('.userline')?.querySelector('.rf-narration');
+          check(visible(action) && text(action).includes('我走到船边') && !text(action).includes(question),
+                'User action and dialogue not separated');
+          check(action.compareDocumentPosition(userLine) & Node.DOCUMENT_POSITION_FOLLOWING, 'Action order changed');
           check(!all(peer).some(row => text(row)==='到'), 'Unassigned sound was attributed to an actor');
           check(all(narration).some(row => text(row).includes('水底又应了一声「到」')), 'Lost quoted narration');
           await document.fonts.ready;
           await delay(480);
-          const userLine = all(mine).find(row => text(row).includes(question));
           const previous = all(peer).find(row => text(row)===opening);
           check(visible(previous) && all(narration).some(row => text(row)===openingNarration), 'Earlier turn disappeared');
           const theirs = previous.getBoundingClientRect(), ours = userLine?.getBoundingClientRect();

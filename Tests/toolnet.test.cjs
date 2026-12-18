@@ -89,3 +89,88 @@ test('tool metadata and provider continuation reject credential echoes even spli
       event([{index:0,function:{arguments:apiToken.slice(9)+'"}'}}],'tool_calls'))
   ])await assert.rejects(run(raw),e=>/敏感/.test(e.message)&&!String(e).includes(apiToken));
 });
+
+// Feed native packets manually. An endpoint that has not yet sent its next
+// event or EOF must already have produced its first callback in the chat.
+const native = fs.readFileSync(__dirname+'/../Web/native.js','utf8');
+const tools = fs.readFileSync(__dirname+'/../Web/tools.js','utf8');
+const providers = source.slice(start,source.indexOf('/* 渡界 · 世界书向量',end));
+function bridgeHarness(){
+  const requests=[], cancelled=[];
+  const env={
+    URL, Headers, Request, Response, AbortController, DOMException, ReadableStream,
+    TextDecoder, setTimeout, clearTimeout, document:{body:{}}, location:{href:base},
+    lib:{services:{toolsEnabled:true,mcp:{url:base},tools:[{enabled:true,name:'read_book',spec:{name:'read_book'}}]}},
+    frontNonce:()=>String(requests.length+1), frontId:()=>1, copyOf:structuredClone,
+    secrets:[], vectorSecret:'', djMCP:async()=>({content:'渡口'}),
+    djFileDecode64:value=>new Uint8Array(Buffer.from(value,'base64')),
+    webkit:{messageHandlers:{dujie:{async postMessage({kind,args}){
+      if(kind==='request')requests.push(args);
+      if(kind==='cancel')cancelled.push(args.id);
+    }}}}
+  };
+  env.window=env;
+  vm.runInNewContext([providers,native,tools,'window.fetch=djFetch'].join('\n'),env);
+  function receive(kind,data={}){
+    env.djNetEvent({id:requests.at(-1).id,kind,...data});
+  }
+  function headers(){ receive('headers',{status:200,headers:{'content-type':'text/event-stream'}}) }
+  function send(value){
+    const bytes=Buffer.from(value);
+    // Deliberately break across both UTF-8 codepoint and SSE boundaries.
+    for(let i=0;i<bytes.length;i+=2)receive('data',{data:bytes.subarray(i,i+2).toString('base64')});
+  }
+  return {requests,cancelled,headers,send,receive,env};
+}
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+for(const provider of ['openai','claude','gemini']){
+  test(provider+' delivers each native SSE prefix before the next packet, including after a tool call',async()=>{
+    const b=bridgeHarness(), ctrl=new AbortController(), deltas=[];
+    const payload={stream:true,model:'mock',messages:[{role:'user',content:'你听见了什么？'}]};
+    if(provider==='openai')b.env.djToolAttach({provider},payload);
+    const body=b.env.DJProvider.build(payload,provider);
+    const result=b.env.djChatRequest({provider,url:base,model:'mock',body,stream:true,signal:ctrl.signal,
+      onDelta:(part,full)=>deltas.push([part,full])},{},'mock');
+    try{
+      if(provider==='openai'){
+        b.headers();
+        b.send(sse(event([first]),event([next],'tool_calls'),'[DONE]'));
+        b.receive('done');
+        await tick();
+        assert.equal(b.requests.length,2);
+        assert.equal(JSON.parse(b.requests[1].body).messages.at(-1).role,'tool');
+        assert.deepEqual(deltas,[]);
+      }
+      const req=b.requests.at(-1);
+      assert.ok(b.requests.every(r=>r.headers.accept==='text/event-stream'));
+      if(provider==='gemini')assert.match(req.url,/streamGenerateContent\?alt=sse$/);
+      else assert.equal(JSON.parse(req.body).stream,true);
+      const chunk=text=>provider==='gemini'?{candidates:[{content:{parts:[{text}]}}]}:
+        provider==='claude'?{type:'content_block_delta',delta:{type:'text_delta',text}}:
+        event(undefined,null,{content:text});
+      b.headers();
+      b.send(sse(chunk('水里🦊')));
+      await tick();
+      assert.deepEqual(deltas,[['水里🦊','水里🦊']]);
+      b.send(sse(chunk('有声音。')));
+      await tick();
+      assert.deepEqual(deltas[1],['有声音。','水里🦊有声音。']);
+      b.send(sse(provider==='gemini'?{candidates:[{finishReason:'STOP'}]}:
+        provider==='claude'?{type:'message_stop'}:event(undefined,'stop'),'[DONE]'));
+      b.receive('done');
+      assert.equal((await result).text,'水里🦊有声音。');
+    }finally{ctrl.abort();await result.catch(()=>{})}
+  });
+}
+test('cancelling a live bridge response ignores late packets and cancels the native request',async()=>{
+  const b=bridgeHarness(), ctrl=new AbortController(), deltas=[];
+  const result=b.env.DJNet.request({url:base,body:{stream:true,messages:[]},signal:ctrl.signal,onDelta:d=>deltas.push(d)});
+  b.headers();
+  b.send(sse(event(null,null,{content:'第一段'})));
+  await tick();
+  ctrl.abort();
+  b.send(sse(event(null,'stop',{content:'迟到的数据'}),'[DONE]'));
+  await assert.rejects(result,{name:'AbortError'});
+  assert.deepEqual(deltas,['第一段']);
+  assert.deepEqual(b.cancelled,['1']);
+});
