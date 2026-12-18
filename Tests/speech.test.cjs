@@ -54,3 +54,13 @@ test('action composer preserves multiline and nested narration without swallowin
  assert.deepEqual(read('（挥手）你好！（微笑）',-2),[[-1,'挥手'],[-2,'你好！'],[-1,'微笑']]);
  assert.deepEqual(read('*走近\n看向水里*',-2),[[-1,'走近\n看向水里']]);
 });
+
+test('unassigned sounds and written notes never borrow the first character avatar',()=>{
+ const line='水底又应了一声「到」。这回尾音拖得老长，末了，藏不住一声笑。';
+ assert.deepEqual(read(line,-1,true),[[-1,line]]);
+ assert.deepEqual(read(line,0,false),[[-1,line]]);
+ const note='船票上印着一行朱字。「青丘至人间，二人同行。」';
+ assert.deepEqual(read(note,-1,true),[[-1,note]]);
+ assert.deepEqual(read('「你听见了吗？」',-1),[[-3,'你听见了吗？']]);
+ assert.deepEqual(read('阿昭：“我听到了。”',-1),[[0,'我听到了。']])
+});

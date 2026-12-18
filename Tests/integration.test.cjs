@@ -4,7 +4,7 @@ const source=require('node:fs').readFileSync(__dirname+'/../build/combined.js','
 const start=source.lastIndexOf('djInstall();Promise.all([djRestore(),window.DJEjs');
 assert.ok(start>0);
 const probe=new vm.Script(source.slice(0,start)+`
- window.hooks={setPermit(f){frontConfirm=f},setupTavoSDK,djGenerate,djInstall,djNetEvent,djFetch,frontPool,frontRunning,frontReceive,frontTransform,frontHasBlock,frontSections,frontDoc,frontRPC, get last(){return lastPlans},act,quill,world,chosen,liveStep,planRequests,personaInit,
+ window.hooks={drawScene,rfSend,rfStream,get state(){return rfState},set active(x){activeJob=x},setPermit(f){frontConfirm=f},setupTavoSDK,djGenerate,djInstall,djNetEvent,djFetch,frontPool,frontRunning,frontReceive,frontTransform,frontHasBlock,frontSections,frontDoc,frontRPC, get last(){return lastPlans},act,quill,world,chosen,liveStep,planRequests,personaInit,
  get lib(){return lib}, get playing(){return playing}, get doc(){return manuscript},get cast(){return casting},
  setKeys(keys){secrets=keys}};
 })();`,{filename:'dujie-ios.cjs'});
@@ -36,7 +36,7 @@ function dom(){
   return n;
  }
  function node(id){
-  if(/^(pen|npc|dlgTitle)/.test(id)&&id!=='npcBadge')return panel.get(id)||null;
+  if(/^(pen|npc|dlgTitle)/.test(id)&&id!=='npcBadge'&&id!=='pending')return panel.get(id)||null;
   if(!base.has(id))base.set(id,elem(id));return base.get(id)
  }
  return {node,document:{body:elem('body'),getElementById:node,createElement:elem,querySelector:()=>elem(''),querySelectorAll:()=>[],addEventListener:noop}};
@@ -202,3 +202,50 @@ test('approved MCP tool uses the real service name, then returns a matching tool
  assert.equal(calls[4].req.messages.at(-1).tool_call_id,'tc1');
  assert.equal(h.playing.history.at(-1).wire[0].content,'第 25 页')
 })
+
+test("503 rounds, fixed viewport, user actions, transcript integrity and paging",async()=>{
+ const {node,h,go}=setup();h.lib.api.live=false;
+ await go('start');go('skip');
+ const top=h.state.memo.get(0).node;
+ assert.equal((top.innerHTML.match(/class="rf-narration"/g)||[]).length,2);
+ assert.match(top.innerHTML,/嘘，先别应。听。/);
+ node('say').value='你刚才听到了吗？';await go('send');
+ const second=h.state.memo.get(1).node;
+ assert.equal(top,h.state.memo.get(0).node);
+ assert.match(second.innerHTML,/rf-line rf-mine/);
+ assert.equal(h.playing.history[1].input,'你刚才听到了吗？');
+ await go('rfMode');node('say').value='雨停了，我俯下身。';await go('send');
+ assert.equal(h.playing.history.at(-1).input,'（雨停了，我俯下身。）');
+ assert.match(h.state.memo.get(2).node.innerHTML,/userline"><div data-rf-user="1" class="rf-narration"/);
+ const src=h.playing.history.at(-1);
+ for(let i=0;i<500;i++)h.playing.history.push({...src,frontKey:'round'+i});
+ const original=JSON.stringify(h.playing.history);
+ const start=performance.now();h.drawScene();
+ console.log('projection for',h.playing.history.length,'rounds in Node',Math.round((performance.now()-start)*100)/100,'ms')
+ assert.equal(h.state.memo.size,18);assert.equal(h.state.start,485);
+ await go('rfOlder');assert.equal(h.state.end,485);await go('rfNewer');assert.equal(h.state.end,503);
+ for(let i=0;i<31;i++)await go('rfOlder'); assert.equal(h.state.start,0);
+ await go('rfLatest');assert.equal(h.state.end,503);assert.equal(h.state.memo.size,18);
+ assert.equal(original,JSON.stringify(h.playing.history));
+ go('home');assert.equal(h.state,null);
+});
+test('burst of 1500 deltas coalesces, draft and original model responses unaffected',async()=>{
+ const {node,h,go}=setup();h.lib.api.live=false;await go('start');go('skip');
+ const job={parts:new Map(),errs:new Map(),done:new Map(),input:'hi'};h.active=job;h.drawScene();
+ let renders=0,screen='';
+ Object.defineProperty(node('pending'),'textContent',{get(){return screen},set(t){renders++;screen=t}});
+ const plans=[{key:'c0',name:'云昭'}];let input='';
+ for(let i=0;i<1500;i++){input+='忆';job.parts.set('c0',input);h.rfStream(job,plans,false)}
+ await new Promise(r=>setTimeout(r,118));console.log('1500 deltas =>',renders,'text updates');
+ assert(renders<30);assert.equal(job.parts.get('c0').length,1500);assert.equal(screen.length,361)
+});
+test('model mixture of actions and dialogue leaves wire unchanged',async()=>{
+ const text='云昭：她抬起头，低声说：“等我。”\\n裴朔：（点头）好。'.replace('\\n','\n');
+ const {node,h,go}=setup(()=>reply(text));await go('start');go('skip');
+ node('say').value='我能跟你走吗？';await go('send');const last=h.playing.history.at(-1);
+ assert.equal(last.wire[0].content,text);
+ const markup=h.state.memo.get(h.state.count-1).node.innerHTML;
+ assert.match(markup,/rf-narration[^>]+>她抬起头，低声说/);
+ assert.match(markup,/rf-bubble[^>]+>等我。/);assert.match(markup,/rf-bubble[^>]+>好。/);
+ assert.match(markup,/rf-narration[^>]+>点头/);
+});

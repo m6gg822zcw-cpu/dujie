@@ -10,7 +10,7 @@
 
 ## 构建
 
-使用装有完整 Xcode 和 Node.js 22 的 Mac，运行 `bash build-ios.sh`。GitHub Actions 的 **RuanFanGuan unsigned iOS** 工作流使用相同命令。输出 `build/RuanFanGuan-4.1.0-unsigned.ipa` 只面向 arm64 实机，安装前需要自行签名。未包含证书、账号或接口密钥。
+使用装有完整 Xcode 和 Node.js 22 的 Mac，运行 `bash build-ios.sh`。GitHub Actions 的 **Device build on Intel Mac** 工作流使用相同命令。输出 `build/RuanFanGuan-4.1.0-unsigned.ipa` 只面向 arm64 实机，安装前需要自行签名。未包含证书、账号或接口密钥。
 
 ## 使用
 

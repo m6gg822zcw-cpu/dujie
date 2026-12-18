@@ -151,6 +151,8 @@ import WebKit
           check(visible(send) && !send.disabled, 'Send control unavailable');
           send.click();
           await wait(() => all(mine).some(row => text(row).includes(question)) && all(peer).length>before,'Reply not received');
+          check(!all(peer).some(row => text(row)==='到'), 'Unassigned sound was attributed to an actor');
+          check(all(narration).some(row => text(row).includes('水底又应了一声「到」')), 'Lost quoted narration');
           await document.fonts.ready;
           await delay(480);
           const userLine = all(mine).find(row => text(row).includes(question));

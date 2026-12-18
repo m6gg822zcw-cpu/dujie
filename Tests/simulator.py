@@ -16,7 +16,7 @@ d=Path('build/Test')
 d.mkdir(parents=True,exist_ok=True)
 app=d/'Dujie.app'
 shutil.copytree('build/Payload/Dujie.app',app,dirs_exist_ok=True)
-(app/'Dujie').unlink()
+(app/'Dujie').unlink(missing_ok=True)
 info=plistlib.loads((app/'Info.plist').read_bytes())
 info.update(CFBundleSupportedPlatforms=['iPhoneSimulator'],CFBundleIdentifier='app.dujie.qa',UIRequiredDeviceCapabilities=[])
 (app/'Info.plist').write_bytes(plistlib.dumps(info))

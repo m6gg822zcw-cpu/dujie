@@ -34,7 +34,7 @@ function rfAvatar(c,index,ctx){
  ctx.avatars.set(index,node);return node
 }
 function rfTalk(ctx,part,row){
- const mine=part.speaker===-2,c=mine?ctx.me:ctx.actors[part.speaker];
+ const mine=part.speaker===-2,c=mine?ctx.me:part.speaker===-3?{name:'未署名'}:ctx.actors[part.speaker];
  if(!c||part.speaker===-1)return '<div '+row+' class="rf-narration" aria-label="旁白">'+esc(part.text)+'</div>';
  const name=esc(c.nickname||c.name);
  return '<div class="rf-line '+(mine?'rf-mine':'rf-peer')+'" '+row+'>'+rfAvatar(c,part.speaker,ctx)+
@@ -259,7 +259,7 @@ function drawScene(page=null){
  if(started||fresh||st.job!==job)rfBusy(ctx,job);
  st.job=job;st.theme=theme;st.frontOff=lib.frontOff;
  if(!job){clearTimeout(rfStreamTimer);rfStreamTimer=0;rfNextStream=0}
- const refresh=changed||frontPaused||(!job&&!st.job&&!page&&!growth&&prev===n);
+ const refresh=changed||frontPaused||(!job&&!page&&!growth&&prev===n);
  // Removing fragments is scoped to this feed. It never tears down plugin runtimes.
  if(!job||!isLast||page)for(const el of scene.querySelectorAll('.front-inline'))el.remove();
  if(!job||fresh||page||n!==prev||!isLast||changed||st.end!==n)rfUpdateTurns(ctx,range,refresh);

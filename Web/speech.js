@@ -36,7 +36,7 @@ function djSplitSpeech(text,options={}){
  const actions={'（':'）','(':')','【':'】','[':']'};
  const actionStart=/^(?:我|咱|你|您|她|他|它|对方|两人|少女|少年|男子|女子|孩子|那人|老者|男人|女人|船家)?(?:又|也|却|便|随即|正|忽然|缓缓|轻轻|慢慢|连忙|默默|悄悄|微微|突然|低声|径直|小心地?|不由得?|下意识地?|试探地?|轻声|仔细|认真地?|赶紧|转头|转身|俯身|伸手|抬手|一边|轻轻地|慢慢地|缓缓地){0,4}(?:走[近过去来向入到进开上下出上了]|迈|站[起在到定]|跑|瞧[了向]|看[向着了到过见去]|望[了着向去]|打量|注视|盯|张望|观察|询问|问[她他你道了]|回答|应[了道声一]|说[着完道罢了]|摇|点[了头点]|抬|拿|挥|提[起着了]|弯下|俯身|拍[了拍向]|撩|握|抓|拉[着起住开了]|松开|推[开门了]|扔|把|将.{0,15}[递放拿送交收]|并肩|扫[视了]|递|端起|接[过住下]|伸|缩|掏|坐[下到在了]|躺|低[头下垂声]|回[过头身眸答]|转[身头过向]|停[下了住]|蹲|跳|笑[了着起来]|微笑|沉默|叹|深吸|眨|皱|侧[身过头]|闭[上眼]|睁[开眼]|摸|靠[近在了]|拢|抱[起住着了]|捡|拔出|打开|离开|退[了后开]|掩|寻[找声]|留意|检查|跟[上着随]|往.{0,12}[走看迈靠挪]|朝.{0,12}[走看迈靠挪]|向.{0,12}[走看迈靠挪]|和.{0,15}打招呼|一笑|拂|轻抚|俯下|拾起|指[了着向]|握住|侧眸|挑眉|垂[眸头]|沉吟|凝视|皱起|踮|偏[了过头]|转[过开]|解释道|嘀咕|蹙眉|靠拢)/;
  const englishAction=/^(?:(?:she|he|they|you|i|we|the \w+)\s+)?(?:\w+ly\s+)?(?:mov(?:e|es|ed)|look|walk|step|nod|turn|lean|reach|glanc(?:e|es|ed)|point|say|said|ask|stare|smil(?:e|es|ed)|sigh|laugh|wave|pick|raise|open|close|grin|sit|sat|stand|stood|whisper|shout|reply|replied)(?:s|ed|ded|ped|ned|d|ing)?\b/i;
- const sceneStart=/^(?:夜色|月[色光亮]|微风|晚风|风声|忽然|突然|四周|窗外|屋内|街上|夜幕|门外|此刻|与此同时|水面|水下|阳光|雨[声水滴]|天[空色]|不远处|紧接着|远处|船底|船头|脚步声|一阵|一声|空气中|周围|片刻后|不久后|过了|\d+\s*(?:年|月|日|时|点|分[钟后]))/;
+ const sceneStart=/^(?:(?:这回|那声|这次)?尾音|水底|夜色|月[色光亮]|微风|晚风|风声|忽然|突然|四周|窗外|屋内|街上|夜幕|门外|此刻|与此同时|水面|水下|阳光|雨[声水滴]|天[空色]|不远处|紧接着|远处|船底|船头|脚步声|一阵|一声|空气中|周围|片刻后|不久后|过了|\d+\s*(?:年|月|日|时|点|分[钟后]))/;
  const speechCue=/(?:说|道|问|回答|答|喊|叫|低语|开口|耳语|轻声|呢喃|嘀咕|应|解释|大声|吐出|提醒|笑言|叮嘱|\b(?:said|says?|whispered|asked|replied|called|shouted))(?:了?一声|着|了句|道)?[，,：: ]*$/i;
  const beginsSpeech=/^(?:你好|谢谢|没事|好[的吧啊呀啦！!，,。]|我[想是希望的没不有要可以会觉得叫]|你[要会能想是谁好有可没怎看听知]|请|快|别|先别|等等|来[呀吧，。！]|走[吧啊！]|嗯|不[要用了]|嘘|可以|难道)/;
  function identify(context){
@@ -154,7 +154,13 @@ function djSplitSpeech(text,options={}){
       }
      }
     }
-    if(actor===-1&&actors.length)actor=0;
+    // Do not turn a sound, a line of print or a written note into the first
+    // cast member's dialogue. A narrator tag carries more information than a guess.
+    if(actor===-1&&(options.local||explicit)){index=next;continue}
+    if(!explicit&&role!==-2&&/(?:水底|水下|船底|屋外|门外|远处|深处|角落|楼下|身后|洞里|风里|雾里).{0,16}(?:声|响起|传来|回荡)[，、：: ]*$/u.test(gap)){
+     index=next;continue
+    }
+    if(actor===-1)actor=actors.length===1?0:-3;
     raw(s.slice(last,index),true);
     push(actor,actor===-1?s.slice(index,next):phrase);hadSpeech=true;
    }else{
