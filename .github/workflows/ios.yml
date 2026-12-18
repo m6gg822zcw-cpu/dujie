@@ -1,0 +1,36 @@
+name: Dujie unsigned iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Dujie/**'
+      - 'Web/**'
+      - 'package.py'
+      - 'build-ios.sh'
+      - 'Tests/**'
+permissions:
+  contents: read
+concurrency:
+  group: dujie-ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  device:
+    name: iOS arm64 • unsigned
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build, inspect and archive
+        run: bash build-ios.sh
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dujie-iOS-unsigned
+          path: build/Dujie-4.0.0-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
