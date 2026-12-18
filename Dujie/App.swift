@@ -1,0 +1,239 @@
+import UIKit
+import SwiftUI
+import WebKit
+import AVFoundation
+import Security
+
+@main
+@MainActor final class AppDelegate: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+    private let controller = CrossingController()
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        let w = UIWindow(frame: UIScreen.main.bounds)
+        w.rootViewController = controller
+        w.overrideUserInterfaceStyle = .light
+        window = w
+        w.makeKeyAndVisible()
+        return true
+    }
+    func application(_ app:UIApplication, open url:URL, options:[UIApplication.OpenURLOptionsKey:Any] = [:]) -> Bool {
+        guard url.isFileURL else {return false}
+        controller.openDocument(url)
+        return true
+    }
+    func applicationDidEnterBackground(_ application: UIApplication) {controller.saveBeforeSleep()}
+}
+
+private enum Vault {
+    private static var query: [String:Any] {
+        [kSecClass as String:kSecClassGenericPassword,
+         kSecAttrService as String:(Bundle.main.bundleIdentifier ?? "app.dujie") + ".vault",
+         kSecAttrAccount as String:"connections"]
+    }
+    static func read() -> String {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary,&result) == errSecSuccess, let data = result as? Data else {return ""}
+        return String(decoding:data,as:UTF8.self)
+    }
+    static func set(_ value:String) -> Bool {
+        if value.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let attrs = [kSecValueData as String:Data(value.utf8), kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly] as [String:Any]
+        let status = SecItemUpdate(query as CFDictionary,attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            return SecItemAdd(query.merging(attrs){_,new in new} as CFDictionary,nil) == errSecSuccess
+        }
+        return status == errSecSuccess
+    }
+}
+@MainActor final class CrossingController: UIViewController, WKNavigationDelegate, WKScriptMessageHandlerWithReply, WKUIDelegate {
+    private var web: WKWebView!
+    private var home: UIHostingController<HomeView>?
+    private var ready = false
+    private var queued = [[String:Any]]()
+    private let synth = AVSpeechSynthesizer()
+    private lazy var documents = DocumentHub(owner:self)
+    private let ioQueue = DispatchQueue(label:"dujie.save")
+    private lazy var network = NativeNetwork { [weak self] payload in self?.event("net",payload) }
+    private var deadline: DispatchWorkItem?
+    private let root = Bundle.main.resourceURL!.appendingPathComponent("Web",isDirectory:true)
+    private var mainURL: URL { root.appendingPathComponent("index.html") }
+    private var dataURL: URL {
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("dujie.json")
+    }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor(red:1,green:0.977,blue:0.94,alpha:1)
+        let config = WKWebViewConfiguration()
+        config.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"dujie")
+        config.allowsInlineMediaPlayback = true
+        config.websiteDataStore = .default()
+        web = WKWebView(frame:.zero,configuration:config)
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.bounces = false
+        web.allowsBackForwardNavigationGestures = false
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        mount(web)
+        reloadApp()
+    }
+    private func mount(_ v:UIView) {
+        v.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(v)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([v.topAnchor.constraint(equalTo:safe.topAnchor),v.bottomAnchor.constraint(equalTo:safe.bottomAnchor),v.leadingAnchor.constraint(equalTo:safe.leadingAnchor),v.trailingAnchor.constraint(equalTo:safe.trailingAnchor)])
+    }
+    private func reloadApp() {
+        ready = false
+        network.cancelAll()
+        display(HomeData())
+        deadline?.cancel()
+        let task = DispatchWorkItem { [weak self] in
+            guard let self, !self.ready else {return}
+            self.fail("界面载入时间过长，请重新载入。")
+        }
+        deadline = task
+        DispatchQueue.main.asyncAfter(deadline:.now()+22,execute:task)
+        web.loadFileURL(mainURL,allowingReadAccessTo:root)
+    }
+    private func display(_ model:HomeData) {
+        let content = HomeView(data:model) { [weak self] name,id in self?.command(name,id) }
+        if let home {home.rootView = content; home.view.isHidden = false;return}
+        let host = UIHostingController(rootView:content)
+        addChild(host);mount(host.view);host.didMove(toParent:self);home = host
+    }
+    private func command(_ name:String,_ id:String) {
+        if name == "reload" {reloadApp();return}
+        guard ready else {return}
+        home?.view.isHidden = true
+        event("action",["go":name,"id":id])
+    }
+    func openDocument(_ url:URL) {
+        documents.read(url:url) { [weak self] result in
+            guard let self else {return}
+            switch result {
+            case .success(let rows): self.queued.append(contentsOf:rows);self.flush()
+            case .failure(let e): self.alert(e.localizedDescription)
+            }
+        }
+    }
+    private func flush() {
+        if ready && !queued.isEmpty {
+            home?.view.isHidden = true
+            let items = queued;queued.removeAll()
+            event("incoming",["items":items])
+        }
+    }
+    func saveBeforeSleep() {
+        guard ready else {return}
+        event("sleep",[:])
+    }
+    private func fail(_ reason:String) {
+        deadline?.cancel()
+        var data = HomeData()
+        data.error = reason
+        display(data)
+    }
+    private func alert(_ message:String) {
+        let box = UIAlertController(title:"渡界",message:message,preferredStyle:.alert)
+        box.addAction(UIAlertAction(title:"好",style:.default))
+        (presentedViewController ?? self).present(box,animated:true)
+    }
+    private func event(_ name:String,_ data:[String:Any]) {
+        web.callAsyncJavaScript("return await window.dujieReceive(kind, payload);",arguments:["kind":name,"payload":data],in:nil,in:.page,completionHandler:{ [weak self] result in
+            if case .failure(_) = result, name == "action" { self?.fail("页面响应中断，请重新载入。") }
+        })
+    }
+    func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
+        guard let frame = action.targetFrame,let url = action.request.url else {decisionHandler(.cancel);return}
+        if frame.isMainFrame {
+            decisionHandler(url.isFileURL && url.standardizedFileURL.path == mainURL.standardizedFileURL.path ? .allow:.cancel)
+        } else {
+            decisionHandler(["about:blank","about:srcdoc"].contains(url.absoluteString.components(separatedBy:"#")[0]) ? .allow:.cancel)
+        }
+    }
+    func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
+        if !ready && (error as NSError).code != NSURLErrorCancelled {fail(error.localizedDescription)}
+    }
+    func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {reloadApp()}
+    func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(Bool)->Void) {
+        guard frame.isMainFrame,presentedViewController == nil else {completionHandler(false);return}
+        let a = UIAlertController(title:"渡界",message:message,preferredStyle:.alert)
+        a.addAction(UIAlertAction(title:"取消",style:.cancel){_ in completionHandler(false)})
+        a.addAction(UIAlertAction(title:"确定",style:.default){_ in completionHandler(true)})
+        present(a,animated:true)
+    }
+    func userContentController(_ userContentController:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping(Any?,String?)->Void) {
+        guard message.webView === web,message.frameInfo.isMainFrame,
+              let src = message.frameInfo.request.url,src.isFileURL,src.standardizedFileURL.path == mainURL.standardizedFileURL.path,
+              let packet = message.body as? [String:Any],let kind = packet["kind"] as? String else {
+            replyHandler(nil,"页面来源无效");return
+        }
+        let p = packet["args"] as? [String:Any] ?? [:]
+        let value = p["value"] as? String ?? ""
+        do {
+            switch kind {
+            case "home":
+                ready = true;deadline?.cancel()
+                display(HomeData(data:p));replyHandler(true,nil);flush()
+            case "pick":
+                documents.pick(multiple:p["multiple"] as? Bool == true,extensions:p["extensions"] as? [String] ?? []){ r in
+                    switch r {
+                    case .success(let items):replyHandler(items,nil)
+                    case .failure(let e):
+                        if (e as NSError).code == NSUserCancelledError {replyHandler([],nil)} else {replyHandler(nil,e.localizedDescription)}
+                    }
+                }
+            case "export":
+                guard let raw = p["data"] as? String, let bytes = Data(base64Encoded:raw) else {replyHandler(nil,"无效的文件");return}
+                documents.export(name:p["name"] as? String ?? "渡界导出",data:bytes,share:p["share"] as? Bool == true){r in
+                    switch r {case .success(let ok):replyHandler(ok,nil);case .failure(let e):replyHandler(nil,e.localizedDescription)}
+                }
+            case "request":try network.start(p);replyHandler(true,nil)
+            case "cancel":network.cancel(p["id"] as? String ?? "");replyHandler(true,nil)
+            case "load":
+                let file = dataURL
+                ioQueue.async {
+                    let text = (try? String(contentsOf:file,encoding:.utf8)) ?? ""
+                    DispatchQueue.main.async {replyHandler(text,nil)}
+                }
+            case "save":
+                guard !value.isEmpty else {replyHandler(nil,"空存档");return}
+                let file = dataURL
+                ioQueue.async {
+                    do {
+                        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                        try Data(value.utf8).write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+                        DispatchQueue.main.async {replyHandler(true,nil)}
+                    } catch {
+                        let detail = error.localizedDescription
+                        DispatchQueue.main.async {replyHandler(nil,detail)}
+                    }
+                }
+            case "vaultRead":replyHandler(Vault.read(),nil)
+            case "vaultWrite":replyHandler(Vault.set(value),nil)
+            case "open":
+                guard let url = URL(string:value),url.scheme?.lowercased()=="https",url.host != nil else {replyHandler(false,nil);return}
+                UIApplication.shared.open(url,options:[:]) { ok in replyHandler(ok,nil) }
+            case "voices":
+                replyHandler(AVSpeechSynthesisVoice.speechVoices().map{["name":$0.name,"language":$0.language,"id":$0.identifier]},nil)
+            case "say":
+                let utterance = AVSpeechUtterance(string:value)
+                if let id = p["voice"] as? String,let voice = AVSpeechSynthesisVoice(identifier:id) {utterance.voice = voice}
+                else {utterance.voice = AVSpeechSynthesisVoice(language:"zh-CN")}
+                if p["queue"] as? Bool != true {synth.stopSpeaking(at:.immediate)}
+                synth.speak(utterance);replyHandler(true,nil)
+            case "quiet":synth.stopSpeaking(at:.immediate);replyHandler(true,nil)
+            case "pulse":UIImpactFeedbackGenerator(style:.light).impactOccurred();replyHandler(true,nil)
+            default:replyHandler(nil,"未知的原生操作")
+            }
+        } catch { replyHandler(nil,error.localizedDescription) }
+    }
+}
