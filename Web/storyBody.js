@@ -67,6 +67,69 @@ function rfWidget(text){
  const body=rfStoryVisibleSource(text);
  return !(/(?:字数|字數|word\s*count)\s*[:：]/i.test(body)&&/(?:楼层|校验|樓層|校驗|floor|validation)\s*[:：]/i.test(body)&&rfStoryPlain(body).length)
 }
+// Collapsible panels can be siblings of bare prose in the SAME display-rule
+// replacement. Split them before asking if the whole response is a web page.
+// Match balanced elements and skip raw-text regions so a JS string, an SVG,
+// or examples inside a <pre> cannot terminate a card.
+function rfCardRanges(t){
+ if(!/<(?:details|梦境推演|字数楼层)(?=[\s/>])/i.test(t))return [];
+ const tags=/<(\/?)(details|梦境推演|字数楼层|script|style|textarea|pre|svg|template)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|<!--[\s\S]*?(?:-->|$)/gi;
+ const ranges=[],stack=[];
+ let m,raw='',rawStart=0;
+ while((m=tags.exec(t))){
+  if(!m[2])continue;
+  const close=!!m[1],name=m[2].toLowerCase(),after=tags.lastIndex;
+  if(raw){
+   if(close&&name===raw){
+    if(!stack.length&&(raw==='style'||raw==='script'))ranges.push({kind:raw,at:rawStart,end:after});
+    raw=''
+   }
+   continue
+  }
+  if(/\/\s*>$/.test(m[0]))continue;
+  if(!close){
+   if(/^(?:script|style|textarea|pre|svg|template)$/.test(name)){raw=name;rawStart=m.index;continue}
+   stack.push({kind:name,at:m.index,inner:after})
+  }else if(stack.at(-1)?.kind===name){
+   const tag=stack.pop();
+   if(!stack.length)ranges.push({...tag,until:m.index,end:after})
+  }
+ }
+ if(stack.length)ranges.push({...stack[0],until:t.length,end:t.length,incomplete:true});
+ return ranges
+}
+function rfCardBody(t,stream=false){
+ const ranges=rfCardRanges(t);
+ if(!ranges.some(x=>!['style','script'].includes(x.kind)))return null;
+ const pieces=[],styles=[];
+ let at=0;
+ for(const r of ranges){
+  if(at<r.at)pieces.push({text:t.slice(at,r.at)});
+  at=r.end;
+  if(stream||r.kind==='字数楼层'||r.incomplete)continue;
+  if(r.kind==='style'){styles.push(t.slice(r.at,r.end));continue}
+  if(r.kind==='script')continue;
+  const html=r.kind==='details'?t.slice(r.at,r.end):'<details><summary>梦境推演</summary><pre>'+esc(t.slice(r.inner,r.until).trim())+'</pre></details>';
+  pieces.push({widget:true,text:html})
+ }
+ if(at<t.length)pieces.push({text:t.slice(at)});
+ if(stream)return pieces.map(p=>p.text).join('\n');
+ const body=pieces.filter(p=>!p.widget).map(p=>p.text).join('\n');
+ const scripted=ranges.some(r=>r.kind==='script');
+ const stats=/(?:字数|字數|word\s*count)\s*[:：]/i.test(body)&&/(?:楼层|楼層|樓層|校验|校驗|validation)\s*[:：]/i.test(body);
+ const preset=ranges.some(r=>r.kind==='梦境推演'||r.kind==='字数楼层')||/<(?:正文|story|content)\s*>/i.test(body)||stats;
+ // An interactive application may use details internally. Don't dismantle it
+ // unless it also has an identifiable, separate story body.
+ if(!preset&&(scripted||rfVisualTag.test(body)||!rfStoryPlain(body)))return null;
+ if(ranges.filter(r=>r.kind==='details').length>24)return null;
+ const css=styles.join('\n');
+ if(css.length*pieces.length>4000000)return null;
+ const skin='<style>body{color:#fff5df}details pre{color:inherit;white-space:pre-wrap;overflow-wrap:anywhere}</style>';
+ for(const p of pieces)if(p.widget)p.text=skin+css+p.text;
+ return pieces
+}
+
+
 function rfStoryBlocks(raw,user=false){
  const rows=[];
  function add(kind,text,name){
@@ -76,6 +139,19 @@ function rfStoryBlocks(raw,user=false){
  function read(value,depth=0,name='',hint='prose'){
   const t=value?.trim();if(!t)return;
   if(depth>6){add(hint,rfStoryPlain(t),name);return}
+  if(!user){
+   const pieces=rfCardBody(t);
+   if(pieces){
+    for(const p of pieces){
+     if(p.widget)add('widget',p.text,name);
+     else if(p.text.trim()){
+      const body=p.text.replace(/^\s*(?:\x60{3}|~~~)(?:html?)?\s*|\s*(?:\x60{3}|~~~)\s*$/gi,'').trim();
+      if(body&&!/^(?:<\/[a-z][a-z0-9]*>\s*)+$/i.test(body))read(body,depth+1,name,hint)
+     }
+    }
+    return
+   }
+  }
   // Keep adjacent HTML/CSS/JS fences as one unit when they implement a widget.
   if(rfScriptTag.test(t)&&/^(?:\x60{3}|~~~)\s*(?:html?|js|css|javascript)/i.test(t)&&rfWidget(t)){add('widget',t,name);return}
   const structured=rfStoryEnvelope(t)?rfStructuredStory(t):null;

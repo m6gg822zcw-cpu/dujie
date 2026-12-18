@@ -317,3 +317,79 @@ window.__runChatFixture = async () => {
   }
   return 'OK · .tpg · permission digest · chat:opened · htmlFragments DOM + metadata · startup relay · message:added · retained iframe · automatic activation · remembered and revoked permission · stop · one tap full viewport · no blank attachment or toolbar · retained floating control · mixed user speech · live partials · passive prose · sandboxed widget';
 };
+
+// This screenshot is produced on a disposable copy after all of the plugin tests.
+// Exercise the same saved-message projection as reopening a chat. We inject only
+// the wire data, never preformatted bubbles or custom styles in the host DOM.
+window.__mixedChatPreview = async () => {
+  nav('home');
+  lib.plugins = [];
+  boot();
+  clearTimeout(toastTimer);
+  $('toast').classList.remove('up');
+  const input = '什么动静？';
+  const first = '听见没？底下的水换向了。刚才还平，这会儿潮头刚往里顶，水撞桩子的声儿发闷了。';
+  const second = '潮刚起，这会儿上船正好。';
+  const style = '<style>' +
+    '.dream-story{color:#302728}.dream-story p{margin:0;line-height:1.75}' +
+    'details{background:linear-gradient(110deg,#fff3f3,#fbdfe8);border:1px solid #f7bfcf;border-radius:14px;color:#853d58;font:15px/1.6 system-ui;overflow:hidden}' +
+    'summary{display:flex;align-items:center;gap:10px;list-style:none;padding:10px 16px;font-weight:600;letter-spacing:2px;cursor:pointer}' +
+    'summary::-webkit-details-marker{display:none}summary span{font-size:21px;line-height:26px}' +
+    'summary:after{content:"";margin-left:auto;width:8px;height:8px;border:solid #a46179;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}' +
+    'details[open] summary:after{transform:rotate(225deg)}details aside{padding:0 16px 10px}' +
+    'details pre{white-space:pre-wrap;padding:0 16px 10px;margin:0}</style>';
+  const summary = '<summary><span>🐇</span>梦境推演</summary>';
+  const a = '云昭把竹篙抵在石阶上，侧过脸望向你。“'+first+'”';
+  const b = '她抬起竹篙，水珠顺着篙尖滴回河里。『'+second+'』';
+  const wrapped = '<div class="dream-story">'+style+
+    '<details>'+summary+'<aside>月照渡口，潮水初涨。</aside></details>' +
+    '<div class="novel"><p>'+a+'</p><p>'+b+'</p></div>' +
+    '<footer>字数：<span id="words">未知</span> | 楼层：1 | 校验：未校验</footer>' +
+    '<script>document.getElementById("words").textContent=document.querySelector(".novel").textContent.length;<\/script></div>';
+  const bare = style+'<details>'+summary+'<pre>月照渡口，潮水初涨。</pre></details>\n\n'+a+'\n\n'+b+
+    '\n\n<div style="border-top:1px solid pink;text-align:right">字数：未知 | 楼层：1 | 校验：未校验</div>';
+  async function verify(raw) {
+    playing.live = true;
+    playing.history = [{input, frontKey:uid(), actors:[0], choices:[],
+      lines:[{speaker:0, text:raw}], wire:[{role:'assistant', content:raw}]}];
+    enter(true);
+    const story = $('rfTurns').lastElementChild;
+    const peers = [...story.querySelectorAll('.rf-peer .rf-bubble')];
+    const mine = story.querySelector('.rf-mine .rf-bubble');
+    const narration = [...story.querySelectorAll('.rf-narration')];
+    const card = story.querySelector('iframe');
+    const fail = reason => { throw Error(reason+' · '+story.textContent.slice(0,220)) };
+    if (mine?.textContent !== input || peers.length!==2 || peers[0].textContent!==first || peers[1].textContent!==second)
+      fail('Mixed reply must split two speeches from the styled card');
+    const text = narration.map(row=>row.textContent).join('');
+    if (!text.includes('竹篙抵在石阶上') || !text.includes('水珠顺着篙尖') ||
+        narration.some(row => getComputedStyle(row).textAlign!=='center') || text.includes(first) || text.includes(second))
+      fail('Lost or duplicated narration');
+    if (!card?.hasAttribute('sandbox') || story.querySelectorAll('iframe').length!==1 ||
+        story.querySelector('style,script,.front-bar,details,footer') || /梦境推演|月照渡口|字数|楼层|校验/.test(story.textContent))
+      fail('Mixed reply leaked card or counters into native text');
+    const c = [...frontPool.values()].find(item => item.frame===card);
+    if (!c || !c.src.includes('梦境推演') || !/<details\b/i.test(c.src) ||
+        /竹篙抵在石阶上|潮刚起|听见没|字数：|校验：/.test(c.src))
+      fail('Isolated card missing or contains surrounding prose');
+    const projected = [mine, card, narration[0], peers[0], narration.at(-1), peers[1]];
+    for (let i=1; i<projected.length; i++) {
+      if (!(projected[i-1].compareDocumentPosition(projected[i]) & Node.DOCUMENT_POSITION_FOLLOWING))
+        fail('Card and text displayed out of order');
+    }
+    if (playing.history[0].wire[0].content!==raw || frontMessages(playing).at(-1).content!==raw)
+      fail('Mixed projection changed stored content');
+    const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
+    for (let n=0; n<90&&!c.ready; n++) await delay(40);
+    if (!c.ready || c.fault) fail('Collapsible card did not initialize');
+    await document.fonts.ready;
+    await delay(460);
+    const bounds = $('rfFeed').getBoundingClientRect();
+    if (card.getBoundingClientRect().height<20 || mine.getBoundingClientRect().top<bounds.top-1 ||
+        peers[1].getBoundingClientRect().bottom>bounds.bottom+1 || $('rfFeed').scrollWidth>$('rfFeed').clientWidth+1)
+      fail('Mixed scene clipped in preview');
+  }
+  await verify(wrapped);
+  await verify(bare);
+  return 'isolated dream card · 2 character bubbles · centered narration · wire preserved';
+};

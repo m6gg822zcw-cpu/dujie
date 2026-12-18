@@ -78,7 +78,7 @@ for name in ['native','catalog','vector','theme','files','processors','services'
   add('  window.tavo = sdk;', '  ('+sdk+')(sdk,rpc,boot);')
  extensions.append(source)
 add("function act(go,id,el){",'\n'.join(extensions))
-app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 1.0.2')
+app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 1.0.3')
 app=app.replace('<!--',r'\x3c!--').replace('</script',r'<\/script')
 Path('build').mkdir(exist_ok=True)
 Path('build/combined.js').write_text(app)

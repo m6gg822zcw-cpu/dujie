@@ -53,6 +53,9 @@ function djSplitSpeech(text,options={}){
   for(const [n,k] of people){
    const at=s.indexOf(n);
    if(at<0||at>earliest||at===earliest&&n.length<=longest)continue;
+   // A passing mention of the player in model prose isn't their turn.
+   // Explicit player labels are already handled by readLabel.
+   if(k===-2&&(at!==0||!/^\s*(?:轻声|低声|小声|大声|开口|笑着)?(?:说|问|回答|答道|道|喊|叫道|said\b|asked\b|replied\b)/i.test(s.slice(n.length))))continue;
    if(/(?:对着?|看向|望着|朝着?|向|问|叫住|听到|拉着|给|盯着|看着|跟|冲|着|to|towards?)\s*$/i.test(s.slice(0,at)))continue;
    if(/[a-z0-9]/i.test(n[0])&&at&&/[a-z0-9]/i.test(s[at-1]))continue;
    if(/[a-z0-9]/i.test(n.at(-1))&&/[a-z0-9]/i.test(s[at+n.length]||''))continue;
@@ -144,7 +147,7 @@ function djSplitSpeech(text,options={}){
    }
    // Classify clauses first; preserve the exact sentence between equal kinds.
    // Only discard a separator comma/colon when a stage direction ends there.
-   let group,start=0,from=0,reporter=null,inner=false;
+   let group,start=0,from=0,reporter=null,inner=false,expectRequest=false;
    const origin=last+part.indexOf(t);
    let shield=0,silent=false;
    function inQuote(position){
@@ -174,12 +177,18 @@ function djSplitSpeech(text,options={}){
     const person=role===-2||explicit?-1:identify(body.slice(0,100));
     const actor=person===-1?activeSpeaker??fallback:person;
     if(person!==-1&&(action||cue))activeSpeaker=person;
-    const incoming=reporter;
-    reporter=null;
+    // Read a time clause and a following request together. A verb such as
+    // “上船” describes when to listen here, not a separate action by the speaker.
+    const request=/^\s*(?:你|您|大家|咱们|我们)?(?:请|别|不要|记得|记住|务必|最好|千万|先(?:听|看|等|别|不要|让|注意|检查|确认|想|问|把|跟|站|坐|去|来|停|试)(?!了|着|过))/;
+    const preface=/^[，,]$/.test(delimiter)&&/^(?!(?:我|她|他|它|那人|船家))[^，,。！？!?]{1,24}(?:之前|之后|以前|以后|的时候|之时|前|后|时)$/.test(body)&&request.test(t.slice(end,end+32));
+    const incoming=reporter,requested=expectRequest;
+    reporter=null;expectRequest=preface;
     if(silent){
      add(-1,at);silent=false
     }else if(inner||isThought){
      add(-1,at);inner=!/^(?:我|他|她)?想了想/.test(body)
+    }else if(preface||requested){
+     add(incoming??fallback,at)
     }else if(cue){
      add(-1,at);
      if(body.slice(cue).trim())add(actor,offset+cue);

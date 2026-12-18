@@ -329,3 +329,31 @@ test('code and unfinished marked-up reasoning never become executable streaming 
  assert.equal(h.rfStreamSafe('```html\n<p>灯亮了。</p>'),'灯亮了。')
 });
 
+
+test('a foldout, two speeches, narrative and stats stay separate inside a single regex-formatted reply',async()=>{
+ const text='<梦境推演>\n面板内的测试文字\n</梦境推演>\n<正文>云昭把竹篙抵在石阶上。“留步。”她抬起竹篙。“走吧。”</正文>\n<字数楼层>字数：未知｜楼层：1｜校验：未校验</字数楼层>';
+ const {h,node,go}=setup(()=>reply(text));
+ h.lib.team=['c0'];
+ h.lib.regexScripts=[
+  ['/<梦境推演>([\\s\\S]*?)<\\/梦境推演>/g','<style>summary{color:pink}</style><details><summary>梦境推演</summary><pre>$1</pre></details>'],
+  ['/<正文>([\\s\\S]*?)<\\/正文>/g','$1'],
+  ['/<字数楼层>([\\s\\S]*?)<\\/字数楼层>/g','<div>$1</div>']
+ ].map(([findRegex,replaceString])=>({placement:[2],timing:'display',findRegex,replaceString}));
+ await go('start');go('skip');node('say').value='什么动静？';await go('send');
+ for(const enabled of [true,false]){
+  for(const rule of h.lib.regexScripts)rule.disabled=!enabled;
+  h.drawScene();
+  const view=h.state.memo.get(h.state.count-1).node.innerHTML;
+  assert.equal((view.match(/rf-widget/g)||[]).length,1);
+  assert.deepEqual(Array.from(view.matchAll(/class="rf-bubble"[^>]*>([^<]*)/g),m=>m[1]),['什么动静？','留步。','走吧。']);
+  assert.equal((view.match(/class="rf-narration/g)||[]).length,2);
+  assert.doesNotMatch(view,/面板内|楼层|校验|字数|style&gt;/);
+  assert.equal(h.playing.history.at(-1).wire[0].content,text);
+ }
+ for(const partial of ['<梦境推演>面板内部','<style>.x{}</style><details><summary>标题</summary><pre>面板内部','<details>面板内部</details>听见没？<字数楼层>字数：未知']){
+  const shown=h.rfStreamSafe(partial);
+  assert.doesNotMatch(shown,/面板内|字数|标题/);
+  if(partial.includes('听见没？'))assert.equal(shown,'听见没？')
+ }
+});
+

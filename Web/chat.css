@@ -122,6 +122,7 @@ body.play .specks{animation:none}
 #rfTray #rfActions .plug-run{flex-direction:row;min-height:40px}
 #rfTray #rfActions .i{background:none;padding:0;width:18px;height:18px}
 #scene .rf-widget:not(.front-large)>.rf-shrink{display:none}
+#scene .rf-widget.front-large:has(.rf-shrink){background:#102b40}
 #scene .rf-widget>.rf-shrink{align-self:flex-end;margin:6px 0 0;padding:8px 14px;border-radius:12px;color:var(--rf-gold);background:#0c2537}
 #scene .rf-narration{color:#fff9e9;text-shadow:0 1px 3px #000}
 #scene .rf-narration.rf-long{width:min(98%,34em);text-align:start;line-height:1.8;padding:10px 14px;background:#081e2edb;border-radius:12px}

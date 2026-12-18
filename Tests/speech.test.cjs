@@ -101,3 +101,26 @@ test('written words, internal voices and sounds stay intact even on a named live
  const malformed='.'.repeat(64000)+'x';
  assert.deepEqual(read(malformed,1),[[1,malformed]]);
 });
+test('a time clause introducing an instruction belongs to the same spoken greeting',()=>{
+ const line='上船之前，先听一听水里的动静。';
+ assert.deepEqual(read(line,0),[[0,line]]);
+ assert.deepEqual(read(line,-1),[[-3,line]]);
+ assert.deepEqual(read(line,0,true),[[0,line]]);
+ assert.deepEqual(read('进门前，请先敲门。',1),[[1,'进门前，请先敲门。']]);
+ assert.deepEqual(read('我上船之前，先听了听水里的动静。',-2),[[-1,'我上船之前，先听了听水里的动静。']]);
+});
+test('two quoted lines amid detailed ferry narration, including on unassigned live turns',()=>{
+ const intro='她的指尖在船舷上敲了敲，起初只是散碎的轻响，这会儿却沉了下去，一声接一声，闷在木板底下。撑船的没有回头，只朝着船和岸沿之间的暗水扬了扬下巴。';
+ const first='听见没，底下的水换向了。刚才还平，这会儿潮头刚往里顶，水撞桩子的声儿发闷了。';
+ const aside='话音刚落，船帮侧面传来一声钝响，像是有什么湿透的硬物擦着木壳滑过去。他顺手抄起靠在舱边的竹篙，探进水里往外一别。水面上浮起一圈细碎的沫子，很快被风吹散。他把解开的麻绳随手盘在船头，竹篙在石阶缝里一抵，船帮便稳稳靠住岸沿，不再晃动。';
+ const second='潮刚起，这会儿上船正好。';
+ const text=intro+'“'+first+'”'+aside+'“'+second+'”';
+ for(const speaker of [0,-1]){
+  const who=speaker===-1?-3:speaker;
+  const expected=[[-1,intro],[who,first],[-1,aside],[who,second]];
+  assert.deepEqual(read(text,speaker),expected);
+  assert.deepEqual(split(text,{actors,user:'船帮',speaker}).map(v=>[v.speaker,v.text]),expected);
+ }
+ assert.deepEqual(read('临川点点头。“该走了。”',-1),[[-1,'临川点点头。'],[-3,'该走了。']]);
+ assert.deepEqual(read('临川答道：“我来了。”',-1),[[-1,'临川答道'],[-2,'我来了。']]);
+});

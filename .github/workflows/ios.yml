@@ -17,7 +17,7 @@ concurrency:
 jobs:
   device:
     name: iOS simulation and native bridge
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4

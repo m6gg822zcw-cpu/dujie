@@ -186,7 +186,8 @@ import WebKit
                     self.fail(String(describing: value))
                 }
                 print(detail)
-                self.snapshot()
+                do { try self.openFixture() }
+                catch { self.fail(error.localizedDescription) }
             }
         }
     }
@@ -204,14 +205,14 @@ import WebKit
             do {
                 try png.write(to: self.output, options: .atomic)
                 print("WebKit PNG \(bitmap.pixelsWide) × \(bitmap.pixelsHigh)")
-                try self.openFixture()
+                exit(0)
             } catch {
                 self.fail(error.localizedDescription)
             }
         }
     }
 
-    // Keep the test-only closure and plugin out of both the IPA and the screenshot.
+    // Inject the regression scenarios in a separate page outside the IPA.
     private func openFixture() throws {
         let source = URL(fileURLWithPath: "Tests/ChatFixture.js")
         let script = try String(contentsOf: source, encoding: .utf8)
@@ -229,7 +230,11 @@ import WebKit
 
     private func exercisePlugin(_ copy: URL) {
         let program = #"""
-        try { return await window.__runChatFixture() }
+        try {
+          const plugin = await window.__runChatFixture();
+          const preview = await window.__mixedChatPreview();
+          return plugin+' · '+preview;
+        }
         catch(e) { return 'ERROR '+String(e)+' '+String(e?.stack||'').slice(0,450) }
         """#
         web.callAsyncJavaScript(program, arguments: [:], in: nil, in: .page) { result in
@@ -242,7 +247,7 @@ import WebKit
                     self.fail(String(describing: value))
                 }
                 print(detail)
-                exit(0)
+                self.snapshot()
             }
         }
     }

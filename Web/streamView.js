@@ -61,12 +61,17 @@ function rfStreamSafe(value){
   .replace(/(?:^|\n)[ \t]*(?:\x60{1,3}|~{1,3})\w*[ \t]*$/,'')
   .replace(/<(?:!|\/?[a-z\u3400-\u9fff])?[^<>]*$/i,'');
  if(!t)return '';
+ if(t.includes('<'))t=rfCardBody(t,true)??t;
  if(/[<&\n]/.test(t))return rfStoryPlain(t);
  return rfStoryCleanup(t)
 }
 function rfStreamText(s,job,p,raw,depth){
  if(!raw)return '';
  let text=raw;
+ // For native story envelopes the formatting regex strips the wrapper only
+ // after its closing tag arrives. Keep unfinished private sections offscreen.
+ if(/<梦境推演(?=[\s/>])/.test(raw))text=rfCardBody(raw,true)??raw;
+ if(!text.trim())return '';
  if(hasRxRules()){
   const data=job.scopes??=new Map();
   if(!data.has(p.key)){
