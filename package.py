@@ -21,7 +21,7 @@ swap("function includeHistory(){","function includeHistory(){if(ctx.djMemoryText
 swap('if(lib.frontOff||!frontHasBlock(text))return','if(lib.frontOff||(!frontHasBlock(text)&&!djThemeCurrent(meta.s)))return')
 swap("const boot={eventRelay:", "const boot={runtime:!!c.runtime,themeId:djThemeCurrent(c.s)?.id??null,eventRelay:")
 swap('localeName:p.localeName};','localeName:p.localeName,supportedLocales:p.supportedLocales,defaultLocale:p.defaultLocale,requestedLocale:p.requestedLocale};')
-swap("let content=p?sdkPluginAssets(c.src,p,c.basePath||''):c.src;", "let content=p?sdkPluginAssets(c.src,p,c.basePath||''):djThemeHTML(c.src,c);")
+swap("let content=p?sdkPluginAssets(c.src,p,c.basePath||''):c.src;", "let content=p?sdkPluginAssets(c.src,p,c.basePath||'',c.run):djThemeHTML(c.src,c);")
 swap('ev.data.length>2100000','ev.data.length>47185920')
 swap('JSON.stringify(v??null).length>1800000','JSON.stringify(v??null).length>46500000')
 swap("if(p.manifest?.contributes?.fileProcessors?.length)warnings.push('文件处理器需要原生支持。');","")
@@ -29,10 +29,10 @@ swap("'storage','ui','file'","'storage','ui','file','theme','tts','image','netwo
 swap("p.config=valid;plugHalt(p);", """p.djConfigured=plugDraft.reset?[]:Object.keys(valid).filter(k=>JSON.stringify(valid[k])!==JSON.stringify(p.defaults?.[k]));
  p.config=valid;for(const c of frontPool.values())if(c.p===p)frontEmit(c,'config',{config:p.config});""")
 swap("插件设置已保存，下次打开生效","已保存插件设置")
-swap("if(!value)plugHalt(p);","if(frontRunning.has(p.id)&&frontSession())frontRefresh(playing);")
-swap("p.visible={};plugHalt(p);","p.visible={};if(frontRunning.has(p.id)&&frontSession())frontRefresh(playing);")
+swap("if(!value)plugHalt(p);","if(frontSession())mountFrames($('scene'));")
+swap("p.visible={};plugHalt(p);","p.visible={};if(frontSession())mountFrames($('scene'));")
 swap("不提供跨站请求或系统文件访问，返回大厅后停止。","使用系统文件和访问网络需要授权，返回大厅后停止。")
-swap("${plugSafety(p)}\n <div class=\"actionbar\">","${plugSafety(p)}${djProcessorPanel(p)}\n <div class=\"actionbar\">")
+swap("${plugSafety(p)}\n <div class=\"actionbar\">","${plugSafety(p)}${rfPluginSettings(p)}${djProcessorPanel(p)}\n <div class=\"actionbar\">")
 swap("${btn('plugExample','体验示例插件','link','','star')}","${btn('plugExample','体验示例插件','link','','star')}${djProcessorButtons()}")
 swap('${shortcuts?',"""<div class="front-nav">${btn('themePanel','聊天主题','pill','','flower')+btn('djServices','原生服务','pill','','tune')+(frontSession()?btn('djMemory','长期记忆','pill','','book'):'')+djProcessorButtons()}</div>
  ${shortcuts?""")
@@ -62,12 +62,13 @@ swap('<div class="row"><span>前端渲染</span>',"""<div class="row"><span>iOS 
  <div class="row"><span>导入数据</span>${btn('djImport','从文件导入','link','','import')}</div>
  <div class="row"><span>前端渲染</span>""")
 swap("e.target.id==='say'&&!e.isComposing", "e.target.id==='say'&&!e.shiftKey&&!e.isComposing")
-swap("Promise.all([restore(),window.DJEjs?.ready]).finally(()=>{personaInit();","djInstall();Promise.all([djRestore(),window.DJEjs?.ready]).finally(()=>{djLaunchReady=true;personaInit();")
+swap("Promise.all([restore(),window.DJEjs?.ready]).finally(()=>{personaInit();","djInstall();Promise.all([djRestore(),window.DJEjs?.ready]).finally(()=>{djLaunchReady=true;rfRestorePlugins();personaInit();")
 swap("const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);", "djToolAttach(p,built.body);const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);")
 swap("const res=await DJProvider.request({provider:p.provider,stream:p.stream", "const res=await djChatRequest({provider:p.provider,stream:p.stream")
 swap('job.parts.set(p.key,full);interim()}});','job.parts.set(p.key,full);interim()}},s,p.name);')
+app=app[:app.index('function frontConfirm(c,title,detail)')]+read('permission.js')+'\n'+app[app.index('function frontRefresh(s,change='):]
 extensions=[]
-for name in ['native','catalog','vector','theme','files','processors','services','tools','speech','chat']:
+for name in ['native','catalog','vector','theme','files','processors','services','tools','speech','pluginFiles','pluginMount','chat']:
  source=read(name+'.js')
  if 'function setupDJ' in source:
   start=source.index('function setupDJ')
@@ -76,7 +77,7 @@ for name in ['native','catalog','vector','theme','files','processors','services'
   add('  window.tavo = sdk;', '  ('+sdk+')(sdk,rpc,boot);')
  extensions.append(source)
 add("function act(go,id,el){",'\n'.join(extensions))
-app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 4.1')
+app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 1.0')
 app=app.replace('<!--',r'\x3c!--').replace('</script',r'<\/script')
 Path('build').mkdir(exist_ok=True)
 Path('build/combined.js').write_text(app)

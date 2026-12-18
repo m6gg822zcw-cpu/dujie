@@ -75,16 +75,20 @@ function rfShell(){
  return `<header class="rf-head">
  <button class="rf-icon" data-go="home" aria-label="返回大厅">${ic('back')}</button>
  <div class="rf-title"><div id="rfName"></div><div id="rfPlace"></div></div>
- <button class="rf-icon" data-go="rfOptions" aria-label="聊天设置"><span class="rf-dots"></span></button></header>
+ <button class="rf-icon" data-go="frontHub" aria-label="前端与插件">${ic('puzzle')}</button>
+ <button class="rf-icon" data-go="log" aria-label="剧情记录">${ic('book')}</button>
+ <button class="rf-icon" data-go="save" aria-label="保存进度">${ic('save')}</button>
+ <button class="rf-icon" data-go="rfOptions" aria-label="聊天设置">${ic('tune')}</button></header>
+ <div id="rfPluginState" role="status"></div>
  <div class="rf-body"><section id="rfFeed" class="script rf-feed" role="log" aria-label="聊天记录" aria-live="off" tabindex="0">
- <div id="rfPrevious"></div><div id="rfTurns"></div><div id="rfWait"></div><div id="rfNewer"></div>
+ <div id="rfPrevious"></div><div id="rfPluginTop"></div><div id="rfTurns"></div><div id="rfActions"></div><div id="rfWait"></div><div id="rfNewer"></div><div id="rfPluginBottom"></div>
  </section><button id="rfTail" data-go="rfLatest" hidden>${ic('down')}回到最新</button></div>
  <footer class="rf-footer"><div id="rfChoices"></div>
  <div class="rf-compose" id="rfCompose">
- <button data-go="rfTray" id="rfPlus" aria-label="更多工具" aria-expanded="false">${ic('plus')}</button>
- <div class="rf-field"><textarea rows="1" id="say" placeholder="发消息…" aria-label="消息或动作" autocomplete="off" maxlength="16000" enterkeyhint="send"></textarea>
+ <button data-go="rfTray" id="rfPlus" aria-label="更多工具" aria-expanded="false">${ic('feather')}</button>
+ <div class="rf-field"><textarea rows="1" id="say" placeholder="说点什么…" aria-label="消息或动作" autocomplete="off" maxlength="16000" enterkeyhint="send"></textarea>
  <button id="rfMode" aria-label="切换旁白输入" aria-pressed="false" data-go="rfMode">旁白</button></div>
- <button data-go="send" class="rf-send" id="rfSend">发送</button>
+ <button data-go="send" class="rf-send" id="rfSend" aria-label="发送">${ic('send')}</button>
  <button data-go="stop" class="rf-send" id="rfStop" hidden>停止</button></div>
  <div id="rfTray" hidden></div></footer>`
 }
@@ -111,7 +115,7 @@ function rfSetMode(on){
  const mode=$('rfMode'),say=$('say');
  if(!mode||!say)return;
  mode.setAttribute('aria-pressed',String(on));
- say.placeholder=on?'描述动作或场景…':playing.live&&lib.api.multi&&lib.api.reply==='mention'?'@角色名 发消息…':'发消息…'
+ say.placeholder=on?'描述动作或场景…':playing.live&&lib.api.multi&&lib.api.reply==='mention'?'@角色名 说点什么…':'说点什么…'
 }
 function rfFit(){
  const field=$('say');
@@ -166,7 +170,7 @@ function rfInit(s){
  window.visualViewport?.addEventListener('scroll',rfViewport);
  if(typeof ResizeObserver!=='undefined'){
   rfResize=new ResizeObserver(()=>rfScrollEnd());
-  for(const node of [$('rfTurns'),$('rfWait'),sc])rfResize.observe(node)
+  for(const node of [$('rfTurns'),$('rfWait'),$('rfPluginTop'),$('rfPluginBottom'),$('rfActions'),sc])rfResize.observe(node)
  }
 }
 
@@ -248,20 +252,19 @@ function drawScene(page=null){
  const reviewing=!fresh&&st.end<prev&&!started&&n>=prev;
  const range=page?.end!=null?page:reviewing?{start:st.start,end:st.end}:rfPage(n);
  const isLast=range.end===n;
- const label=w.name+(s.ids.length>1?' ('+s.ids.length+')':'');
+ const label=w.name;
  $('rfName').textContent=label;
  $('rfPlace').textContent=(w.place||'初入此境')+' · 第 '+Math.max(1,n)+' 幕';
- const theme=ctx.theme?.id||'',changed=theme!==st.theme||st.frontOff!==lib.frontOff;
+ const theme=ctx.theme?.id||'',changed=theme!==st.theme||st.frontOff!==lib.frontOff||st.trust!==frontTrust;
  const scene=$('scene');scene.classList.toggle('rf-custom',!!s.chatBackground);
  if(started||(!fresh&&growth&&!st.job)){
   $('say').value='';rfSetMode(false);rfFit();rfMenu(true)
  }
  if(started||fresh||st.job!==job)rfBusy(ctx,job);
- st.job=job;st.theme=theme;st.frontOff=lib.frontOff;
+ st.job=job;st.theme=theme;st.frontOff=lib.frontOff;st.trust=frontTrust;
  if(!job){clearTimeout(rfStreamTimer);rfStreamTimer=0;rfNextStream=0}
- const refresh=changed||frontPaused||(!job&&!page&&!growth&&prev===n);
- // Removing fragments is scoped to this feed. It never tears down plugin runtimes.
- if(!job||!isLast||page)for(const el of scene.querySelectorAll('.front-inline'))el.remove();
+ const refresh=changed||(!frontPaused&&!job&&!page&&!growth&&prev===n);
+ // Chat plugin frames are reconciled by identity, outside the turn renderer.
  if(!job||fresh||page||n!==prev||!isLast||changed||st.end!==n)rfUpdateTurns(ctx,range,refresh);
  $('rfWait').hidden=!isLast;
  $('rfCompose').hidden=!!failed&&!activeJob;
@@ -269,6 +272,7 @@ function drawScene(page=null){
  $('say').disabled=!!activeJob;$('rfMode').disabled=!!activeJob;$('rfPlus').disabled=!!activeJob;
  const r=s.history.at(-1);
  $('rfChoices').innerHTML=!job&&lib.prefs.choices&&r?.choices?.length?r.choices.map((label,i)=>btn('choose',label,'rf-choice',i)).join(''):'';
+ if(fresh)rfAutoPins(s);
  if(!job||page||fresh)mountFrames(scene);
  if(page?.older){
   st.follow=false;$('rfTail').hidden=false;

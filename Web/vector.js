@@ -96,7 +96,7 @@ function djVecRemaining(until){
 async function djVectorAuthorize(c,cfg,inputs){
  if(cfg.local)return true;
  try{
-  const ok=await frontConfirm(c,'发送文本到向量服务',new URL(cfg.url).host+' · '+cfg.model+' · '+inputs.length+' 条\n\n'+inputs.join('\n\n'));
+  const ok=await frontConfirm(c,'发送文本到向量服务',new URL(cfg.url).host+' · '+cfg.model+' · '+inputs.length+' 条\n\n'+inputs.join('\n\n'),{op:'embedding',url:cfg.url,model:cfg.model});
   return !!ok
  }catch(e){if(c.denied||String(e?.message).includes('拒绝'))return false;throw e}
 }
@@ -200,7 +200,7 @@ async function djVectorRPC(c,path,args){
  let v=collections.find(x=>x.name===name);
  const commit=value=>{frontGuard(c);djVectorCommit(owner,name,v,value);v=value};
  const check=async(detail)=>{
-  if(!await frontConfirm(c,'修改向量集合',name+' · '+detail))djVecFail('操作已取消','permission_denied')
+  if(!await frontConfirm(c,'修改向量集合',name+' · '+detail,{op:'vector',method:op,area:scope}))djVecFail('操作已取消','permission_denied')
  };
  if(op==='info')return djVectorInfo(v);
  if(op==='get'){const id=djVecString(a,'条目 ID');return djVecPublic(v?.rows.find(row=>row.id===id))}

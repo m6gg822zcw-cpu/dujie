@@ -106,7 +106,7 @@ async function djProcessorsRPC(c,path,args){
  document.body.append(safe);
  const style=getComputedStyle(safe),st=parseFloat(style.paddingTop)||0,sb=parseFloat(style.paddingBottom)||0;
  safe.remove();
- const top=document.querySelector('#scene:not([hidden]) .sceneHead'),bottom=document.querySelector('#scene:not([hidden]) .compose');
+ const top=document.querySelector('#scene:not([hidden]) .rf-head'),bottom=document.querySelector('#scene:not([hidden]) .rf-compose');
  const clamp=x=>Math.max(0,Math.min(rect.height,x)),h=innerHeight;
  const topSafe=clamp(st-rect.top),bottomSafe=clamp(rect.bottom-h+sb);
  const inside=frame.closest('#scene')&&!frame.closest('.front-large');

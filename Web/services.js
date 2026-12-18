@@ -112,7 +112,7 @@ async function djGenerate(c,args){
  }
  if(!opt.tools){delete wire.tools;delete wire.tool_choice}else djToolAttach(p,wire);
  const body=DJProvider.build(wire,provider);
- await frontConfirm(c,'允许插件调用模型？',p.name+' · '+p.model+'\n'+JSON.stringify(body,null,2));
+ await frontConfirm(c,'允许插件调用模型？',p.name+' · '+p.model+'\n'+JSON.stringify(body,null,2),{op:'model',url:p.url,model:p.model,provider,tools:!!opt.tools});
  frontGuard(c);
  if(activeJob&&!c.runtime)throw Error('已有生成任务');
  return djWithTimeout(c,opt.timeout,async signal=>{
@@ -140,7 +140,7 @@ async function djAdvancedRPC(c,path,args){
   const u=new URL(a);if(u.protocol!=='https:'||u.username||u.password)throw Error('只允许 HTTPS');
   const headers=Object.fromEntries(new Headers(b.headers||{})),method=String(b.method||'GET').toUpperCase();
   if(!['GET','POST','PUT','PATCH','DELETE','HEAD'].includes(method)||b.body!=null&&typeof b.body!=='string')throw Error('不支持的请求格式');
-  await frontConfirm(c,'允许插件发送网络请求？',method+' '+u.href+'\n请求头名称　'+Object.keys(headers).join('、')+'\n'+(b.body||''));
+  await frontConfirm(c,'允许插件发送网络请求？',method+' '+u.href+'\n请求头名称　'+Object.keys(headers).join('、')+'\n'+(b.body||''),{op:'network',url:u.href,method});
   const response=await fetch(u.href,{method,headers,body:b.body||undefined,credentials:'omit',redirect:'error'});
   return {status:response.status,headers:Object.fromEntries(response.headers),data:djFileB64(new Uint8Array(await response.arrayBuffer()))}
  }
@@ -161,7 +161,7 @@ async function djAdvancedRPC(c,path,args){
    body.images.push({image_url:f})
   }
  }
- await frontConfirm(c,'调用'+djLabels[k]+'？',s.url+'\n'+JSON.stringify(body,(_,v)=>typeof v==='string'&&v.length>8000?v.slice(0,200)+'…（共 '+v.length+' 字符）':v,2));
+ await frontConfirm(c,'调用'+djLabels[k]+'？',s.url+'\n'+JSON.stringify(body,(_,v)=>typeof v==='string'&&v.length>8000?v.slice(0,200)+'…（共 '+v.length+' 字符）':v,2),{op:k,url:s.url,model:body.model});
  return djWithTimeout(c,b.timeout,async signal=>{
   const r=await fetch(s.url,{method:'POST',headers:djServiceKey(k),body:JSON.stringify(body),signal});
   if(!r.ok)throw Error('服务返回 HTTP '+r.status);
@@ -210,10 +210,10 @@ async function djMCP(c,op,args,signal){
  const methods={listTools:['tools/list','tools'],listResources:['resources/list','resources'],listPrompts:['prompts/list','prompts'],callTool:['tools/call'],readResource:['resources/read'],getPrompt:['prompts/get']};
  if(!Object.hasOwn(methods,op))throw Error('不支持的 MCP 方式');
  const [method,key]=methods[op],params=key?{}:op==='readResource'?{uri:args[1]}:{name:args[1],arguments:args[2]||{}};
- await frontConfirm(c,(signal?'允许调用并将结果发回聊天模型 · ':'连接 MCP · ')+method+'？',s.url+'\n'+JSON.stringify(params,null,2));
+ await frontConfirm(c,(signal?'允许调用并将结果发回聊天模型 · ':'连接 MCP · ')+method+'？',s.url+'\n'+JSON.stringify(params,null,2),{op:'mcp',url:s.url,method,tool:params.name,resource:params.uri,relay:!!signal});
  if(signal?.aborted||config!==lib.services?.mcp)throw Error('操作已取消');
  if(!s.ready){
-  const result=await djMcpRequest(s,'initialize',{protocolVersion:s.protocol,capabilities:{},clientInfo:{name:'RuanFanGuan',version:'4.1.0'}},false,signal);
+  const result=await djMcpRequest(s,'initialize',{protocolVersion:s.protocol,capabilities:{},clientInfo:{name:'RuanFanGuan',version:'1.0'}},false,signal);
   s.info=result.serverInfo;s.instructions=result.instructions;s.protocol=result.protocolVersion||s.protocol;s.ready=true;
   await djMcpRequest(s,'notifications/initialized',{},true,signal)
  }

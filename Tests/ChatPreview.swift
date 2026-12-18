@@ -11,6 +11,7 @@ import WebKit
     private var started = false
     private var page: URL!
     private var output: URL!
+    private var fixturePage: URL?
 
     static func main() {
         guard CommandLine.arguments.count == 3 else {
@@ -102,6 +103,9 @@ import WebKit
             if !started {
                 started = true
                 DispatchQueue.main.async { self.exercise() }
+            } else if let fixturePage, web.url?.lastPathComponent == fixturePage.lastPathComponent {
+                self.fixturePage = nil
+                DispatchQueue.main.async { self.exercisePlugin(fixturePage) }
             }
         case "previewError":
             let args = data["args"] as? [String: Any]
@@ -137,12 +141,9 @@ import WebKit
           check(opening.includes('先别应'), 'First character line missing');
           check(openingNarration.includes('乌篷船'), 'Opening narration missing');
           check(!one(narration).closest('.rf-bubble'),'Narration inside speech bubble');
-          const color = getComputedStyle(one(narration)).color;
-          const rgb = color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-          if (rgb) {
-            const channels = rgb.slice(1).map(Number);
-            check(Math.max(...channels) - Math.min(...channels) < 42, 'Narration is not neutral: '+color);
-          }
+          const {color,visibility,opacity} = getComputedStyle(one(narration));
+          check(visibility==='visible' && Number(opacity)>0 && color!=='rgba(0, 0, 0, 0)', 'Invisible narration');
+          check(one('#rfFeed')?.contains(one(peer)) && one('#rfFeed').contains(one(narration)), 'Opening outside chat feed');
           const before = all(peer).length;
           const input = one('#say'), send = one('#scene [data-go="send"]');
           const question = '你刚才听到了吗？';
@@ -158,7 +159,8 @@ import WebKit
           const userLine = all(mine).find(row => text(row).includes(question));
           const previous = all(peer).find(row => text(row)===opening);
           check(visible(previous) && all(narration).some(row => text(row)===openingNarration), 'Earlier turn disappeared');
-          check(visible(userLine) && userLine.getBoundingClientRect().left > previous.getBoundingClientRect().left, 'Wrong bubble alignment');
+          const theirs = previous.getBoundingClientRect(), ours = userLine?.getBoundingClientRect();
+          check(visible(userLine) && ours.left>theirs.left && ours.right>theirs.right, 'Wrong bubble alignment');
           check(innerWidth===390 && innerHeight===780, 'Unexpected viewport '+innerWidth+' × '+innerHeight);
           for (const node of [document.documentElement, one('#scene'), one('#scene .script')]) {
             if (node) check(node.scrollWidth<=node.clientWidth+1, 'Horizontal overflow in '+(node.id||node.className||node.nodeName));
@@ -197,9 +199,45 @@ import WebKit
             do {
                 try png.write(to: self.output, options: .atomic)
                 print("WebKit PNG \(bitmap.pixelsWide) × \(bitmap.pixelsHigh)")
-                exit(0)
+                try self.openFixture()
             } catch {
                 self.fail(error.localizedDescription)
+            }
+        }
+    }
+
+    // Keep the test-only closure and plugin out of both the IPA and the screenshot.
+    private func openFixture() throws {
+        let source = URL(fileURLWithPath: "Tests/ChatFixture.js")
+        let script = try String(contentsOf: source, encoding: .utf8)
+        var html = try String(contentsOf: page, encoding: .utf8)
+        let marker = "window.dujieReceive=(kind,p)=>{"
+        guard let point = html.range(of: marker), !script.lowercased().contains("</script") else {
+            fail("Cannot insert the WebKit plugin test")
+        }
+        html.insert(contentsOf: script + "\n", at: point.lowerBound)
+        let copy = output.deletingLastPathComponent().appendingPathComponent("ChatFixture-\(UUID().uuidString).html")
+        try html.write(to: copy, atomically: true, encoding: .utf8)
+        fixturePage = copy
+        web.loadFileURL(copy, allowingReadAccessTo: copy.deletingLastPathComponent())
+    }
+
+    private func exercisePlugin(_ copy: URL) {
+        let program = #"""
+        try { return await window.__runChatFixture() }
+        catch(e) { return 'ERROR '+String(e)+' '+String(e?.stack||'').slice(0,450) }
+        """#
+        web.callAsyncJavaScript(program, arguments: [:], in: nil, in: .page) { result in
+            try? FileManager.default.removeItem(at: copy)
+            switch result {
+            case .failure(let error):
+                self.fail(String(describing: error as NSError))
+            case .success(let value):
+                guard let detail = value as? String, detail.hasPrefix("OK") else {
+                    self.fail(String(describing: value))
+                }
+                print(detail)
+                exit(0)
             }
         }
     }

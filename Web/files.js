@@ -210,8 +210,10 @@ function djFilePromptSpec(kind,args){
  return {options,question:opt.question.trim(),placeholder:opt.placeholder||'输入回答',selected,custom,text:custom&&!seen.has(selected)?opt.defaultValue||'':''}
 }
 function djFileSheet(c,title,spec,draw){
+ return rfPermissionQueue(c,job=>djFileSheetNow(c,title,spec,draw,job))
+}
+function djFileSheetNow(c,title,spec,draw,job){
  frontGuard(c);
- if(frontDialog)throw Error('请先处理上一条交互');
  const panel=document.createElement('dialog');panel.className='frontPermit';
  const add=(tag,label,cls='',parent=panel)=>{
   const el=document.createElement(tag);el.textContent=label;if(cls)el.className=cls;parent.appendChild(el);return el
@@ -223,16 +225,16 @@ function djFileSheet(c,title,spec,draw){
  return new Promise((resolve,reject)=>{
   function finish(result){
    if(frontDialog!==panel)return;
-   frontDialog=null;c.cancelPermit=null;panel.close();panel.remove();resolve(result)
+   frontDialog=null;job.cancel=null;panel.close();panel.remove();resolve(result)
   }
   const cancel=()=>finish(spec.cancel);
   panel.oncancel=e=>{e.preventDefault();cancel()};
-  frontDialog=panel;c.cancelPermit=cancel;
+  frontDialog=panel;job.cancel=cancel;
   try{
    document.body.appendChild(panel);
    const focus=draw({add,panel,finish,cancel});
    panel.showModal();focus?.focus?.({preventScroll:true})
-  }catch(e){frontDialog=null;c.cancelPermit=null;panel.remove();reject(e)}
+  }catch(e){frontDialog=null;job.cancel=null;panel.remove();reject(e)}
  })
 }
 function djFilePrompt(c,kind,args){
