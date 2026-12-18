@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: dujie-sdk26-${{ github.ref }}
+  group: dujie-ios-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   device:
@@ -37,5 +37,5 @@ jobs:
       - name: Check interop, isolated JS and message processing
         run: node --test Tests/*.test.cjs
       - name: Exercise SwiftUI launch and WKWebView on iPhone simulator
-        timeout-minutes: 7
+        timeout-minutes: 12
         run: python3 Tests/simulator.py

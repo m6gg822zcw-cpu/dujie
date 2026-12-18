@@ -21,7 +21,7 @@ function setupDJServices(sdk,rpc,boot){
   }
  }
 }
-const djLabels={image:'图片生成',decision:'决策服务',mcp:'MCP 服务'};
+const djLabels={search:'网页搜索',image:'图片生成',decision:'决策服务',mcp:'MCP 服务'};
 const djServiceURLs=()=>Object.fromEntries(Object.keys(djLabels).map(k=>[k,lib.services?.[k]?.url||'']));
 let djMcpState=null;
 function djServiceURL(url){
@@ -36,7 +36,7 @@ async function djServices(){
  const box=Object.entries(djLabels).map(([k,label])=>{
   const p=settings[k]||{};
   return `<details class="advanced"><summary>${label}　${p.url?'已配置':'未配置'}</summary><div class="stack">
-  <p class="hint">${{image:'填写兼容 OpenAI 的图片生成完整地址，支持 JSON、Base64 或 HTTPS 图片结果。',decision:'填写接收 state 和 questions、返回 model 和 answers 的决策接口。',mcp:'支持单个 Streamable HTTP 服务，插件可读取目录。每次调用工具都会单独确认。'}[k]}</p>
+  <p class="hint">${{search:'填写搜索接口的完整地址，支持 POST JSON 和 Bearer 密钥，请求包含 query 与 max_results，返回结果数组或 results 字段。模型名称可留空。',image:'填写兼容 OpenAI 的图片生成完整地址，支持 JSON、Base64 或 HTTPS 图片结果。',decision:'填写接收 state 和 questions、返回 model 和 answers 的决策接口。',mcp:'支持单个 Streamable HTTP 服务，插件可读取目录。每次调用工具都会单独确认。'}[k]}</p>
   <label>完整请求地址<input id="djUrl${k}" autocomplete="off" autocapitalize="off" type="url" placeholder="https://…" value="${esc(p.url||'')}"></label>
   <label>${k==='mcp'?'服务名称':'模型名称'}<input id="djModel${k}" autocapitalize="off" value="${esc(p.model||'')}"></label>
   <label>密钥<input id="djKey${k}" autocomplete="off" type="password" placeholder="可选，地址变化时清空"></label></div></details>`
@@ -49,7 +49,7 @@ async function djServices(){
  <details class="advanced"><summary>系统朗读 · 声音绑定</summary>
  <p class="hint">为角色或用户绑定 iOS 的朗读声音，可供插件调用。</p>
  <div class="stack">${names.map(([id,label],i)=>'<label>'+esc(label)+'<select id="djVoice'+i+'"><option value="">未绑定</option><option value="default">系统中文</option></select></label>').join('')}</div>
- </details>${box}<div class="actionbar">${btn('close','取消')+btn('djStore','保存设置','pill gold')}</div>`);
+ </details>${djToolPanel(settings)}${box}<div class="actionbar">${btn('close','取消')+btn('djStore','保存设置','pill gold')}</div>`);
  for(const k of Object.keys(djLabels)){
   $('djKey'+k).value=djSecret[k]||'';$('djUrl'+k).oninput=()=>{$('djKey'+k).value=''}
  }
@@ -58,10 +58,11 @@ async function djServices(){
   const load=()=>{if(!sel.dataset.ready){sel.insertAdjacentHTML('beforeend',options);sel.dataset.ready='1'}};
   if(stored)load();sel.value=stored;sel.addEventListener('pointerdown',load);sel.addEventListener('focus',load)
  });
- $('dialog')._djNames=names
+ $('dialog')._djNames=names;$('dialog')._djTools=settings.tools||[]
 }
 async function djServiceAct(go){
  if(go==='djServices')return djServices();
+ if(go==='djFetchTools')return djFetchTools();
  if(go!=='djStore')return;
  const settings={voices:{}},fresh={};
  for(const k of Object.keys(djLabels)){
@@ -71,7 +72,11 @@ async function djServiceAct(go){
   settings[k]={url:djServiceURL(url),model};fresh[k]=token
  }
  $('dialog')._djNames.forEach(([id],i)=>{const v=$('djVoice'+i).value;if(v)settings.voices[frontId(id)]=v});
- djSecret=fresh;lib.services=settings;djMcpState=null;
+ const on=id=>$(id)?.getAttribute('aria-pressed')==='true';
+ settings.toolsEnabled=on('djTools');settings.searchOn=on('djSearch');
+ settings.tools=settings.mcp?.url&&settings.mcp.url===lib.services?.mcp?.url?$('dialog')._djTools.map((v,i)=>({...v,enabled:on('djTool'+i)})):[];
+ if(settings.tools.filter(v=>v.enabled).length>100)throw Error('请选择不超过 100 个工具');
+ djSecret=fresh;lib.services=settings;compiled=null;djMcpState=null;
  lib.vault=$('djVault').getAttribute('aria-pressed')==='true';persist();
  try{await djVaultStore()}catch(e){lib.vault=false;persist();throw e}
  close();toast('已保存本机设置')
@@ -105,18 +110,19 @@ async function djGenerate(c,args){
  for(const [raw,v] of Object.entries(opt.settings||{})){
   const k=aliases[raw]||raw;if(['temperature','top_p','top_k','max_tokens','max_completion_tokens','presence_penalty','frequency_penalty','seed'].includes(k)&&Number.isFinite(v))wire[k]=v
  }
+ if(!opt.tools){delete wire.tools;delete wire.tool_choice}else djToolAttach(p,wire);
  const body=DJProvider.build(wire,provider);
  await frontConfirm(c,'允许插件调用模型？',p.name+' · '+p.model+'\n'+JSON.stringify(body,null,2));
  frontGuard(c);
  if(activeJob&&!c.runtime)throw Error('已有生成任务');
  return djWithTimeout(c,opt.timeout,async signal=>{
-  try{return (await DJProvider.request({provider,url:p.url,model:p.model,key:secrets[i]||'',body,stream:false,signal})).text}
+  try{return (await djChatRequest({provider,url:p.url,model:p.model,key:secrets[i]||'',body,stream:false,signal},c.s,p.name)).text}
   catch{throw Error(signal.aborted?'请求已取消或超时':'模型请求失败，请检查主接口')}
  })
 }
 async function djAdvancedRPC(c,path,args){
  const [k,op]=path.split('.'),s=lib.services?.[k],a=args[0],b=args[1]||{};
- if(k==='tool')return false;
+ if(k==='tool')return djToolCheck(c,op,a);
  if(k==='tts'){
   if(op==='stop')return djNative('quiet');
   const v=(op==='isAvailable'?a?.voice:b.voice)||{},ident=v.character??v.persona;
@@ -170,12 +176,13 @@ async function djAdvancedRPC(c,path,args){
   return b.saveAs?djFilesRPC(c,'file.save',[b.saveAs,data,{scope:b.scope||'chat',encoding:'dataUrl'}]):data
  })
 }
-async function djMcpRequest(s,method,params={},silent=false){
+async function djMcpRequest(s,method,params={},silent=false,signal){
+ if(signal?.aborted||s!==djMcpState||s.url!==lib.services?.mcp?.url)throw Error('MCP 连接已变化或请求已取消');
  const id=uid(),body={jsonrpc:'2.0',method,params,...(silent?{}:{id})};
  const headers={...djServiceKey('mcp'),Accept:'application/json, text/event-stream'};
  if(s.sid)headers['Mcp-Session-Id']=s.sid;
  if(s.ready)headers['MCP-Protocol-Version']=s.protocol;
- const res=await fetch(s.url,{method:'POST',headers,body:JSON.stringify(body)});
+ const res=await fetch(s.url,{method:'POST',headers,signal,body:JSON.stringify(body)});
  if(!res.ok){if(res.status===404)djMcpState=null;throw Error('MCP 请求失败 · '+res.status)}
  if(res.headers.get('mcp-session-id'))s.sid=res.headers.get('mcp-session-id');
  if(silent)return;
@@ -192,7 +199,7 @@ async function djMcpRequest(s,method,params={},silent=false){
  if(payload?.id!==id||payload.error)throw Error('MCP 服务未返回有效结果');
  return payload.result||{}
 }
-async function djMCP(c,op,args){
+async function djMCP(c,op,args,signal){
  const config=lib.services?.mcp;
  if(!config?.url)return op==='list'?[]:null;
  const id=frontId(config.url),s=djMcpState??={url:config.url,protocol:'2025-06-18'};
@@ -203,13 +210,14 @@ async function djMCP(c,op,args){
  const methods={listTools:['tools/list','tools'],listResources:['resources/list','resources'],listPrompts:['prompts/list','prompts'],callTool:['tools/call'],readResource:['resources/read'],getPrompt:['prompts/get']};
  if(!Object.hasOwn(methods,op))throw Error('不支持的 MCP 方式');
  const [method,key]=methods[op],params=key?{}:op==='readResource'?{uri:args[1]}:{name:args[1],arguments:args[2]||{}};
- await frontConfirm(c,'连接 MCP · '+method+'？',s.url+'\n'+JSON.stringify(params,null,2));
+ await frontConfirm(c,(signal?'允许调用并将结果发回聊天模型 · ':'连接 MCP · ')+method+'？',s.url+'\n'+JSON.stringify(params,null,2));
+ if(signal?.aborted||config!==lib.services?.mcp)throw Error('操作已取消');
  if(!s.ready){
-  const result=await djMcpRequest(s,'initialize',{protocolVersion:s.protocol,capabilities:{},clientInfo:{name:'Dujie',version:'4.0.0'}});
+  const result=await djMcpRequest(s,'initialize',{protocolVersion:s.protocol,capabilities:{},clientInfo:{name:'Dujie',version:'4.0.0'}},false,signal);
   s.info=result.serverInfo;s.instructions=result.instructions;s.protocol=result.protocolVersion||s.protocol;s.ready=true;
-  await djMcpRequest(s,'notifications/initialized',{},true)
+  await djMcpRequest(s,'notifications/initialized',{},true,signal)
  }
- if(!key)return djMcpRequest(s,method,params);
+ if(!key)return djMcpRequest(s,method,params,false,signal);
  const collect=async(method,key)=>{let cursor,all=[];for(let i=0;i<30;i++){const r=await djMcpRequest(s,method,cursor?{cursor}:{});all.push(...(r[key]||[]));cursor=r.nextCursor;if(!cursor)break}return all};
  const rows=await collect(method,key);
  if(op==='listResources')try{rows.push(...(await collect('resources/templates/list','resourceTemplates')).map(x=>({...x,uri:x.uriTemplate})))}catch{}

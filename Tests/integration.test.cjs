@@ -155,3 +155,50 @@ test('iOS requests preserve multibyte streaming and cancellation, secrets stay o
  djSaveNow();assert.equal(requests.at(-1).kind,'save');assert(!JSON.stringify(requests.at(-1)).includes('DO_NOT_PERSIST'));
 })
 
+
+function toolReply(name,args){
+ return Response.json({choices:[{index:0,message:{role:'assistant',content:null,tool_calls:[{type:'function',id:'tc1',function:{name,arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}]})
+}
+test('opted-in web search: capability state, approval, isolated tool result and exact initial wire body',async()=>{
+ const {go,h,calls,node}=setup((call,n)=>n===1?toolReply('tavo_web_search',{query:'码头',max_results:25}):n===2?Response.json({results:[{title:'北港',url:'https://example.test/a',content:'工具证据'}]}):reply('已抵达'));
+ const c={frame:{isConnected:true}};
+ assert.equal(await h.frontRPC(c,'tool.isEnabled',[]),false);
+ h.lib.services={toolsEnabled:true,searchOn:true,search:{url:'https://search.example.test/service'}};
+ assert.equal(await h.frontRPC(c,'tool.isAvailable',['tavo_web_search']),true);
+ assert.equal(await h.frontRPC(c,'tool.isAvailable',['unknown']),false);
+ await go('start');go('skip');
+ const permits=[];h.setPermit(async(c,title,detail)=>{permits.push(detail);return true});
+ node('say').value='渡口在哪里';await go('send');
+ assert.equal(calls.length,3);assert.equal(permits.length,1);
+ assert.equal(calls[0].req.tools[0].function.name,'tavo_web_search');
+ assert.equal(calls[1].req.max_results,10);assert.equal(calls[1].auth,undefined);
+ assert.equal(calls[2].req.messages.at(-1).tool_call_id,'tc1');
+ assert.equal(calls[2].req.messages.at(-1).role,'tool');
+ assert.match(calls[2].req.messages.at(-1).content,/工具证据/);
+ assert.deepEqual(calls[0].req,JSON.parse(JSON.stringify(h.last[0].body)));
+ assert.equal(h.playing.history.at(-1).wire[0].content,'已抵达');
+ assert.ok(!JSON.stringify(h.playing.history).includes('工具证据'));
+});
+test('tool rejection does not call endpoint or append an answer',async()=>{
+ const {go,h,calls,node}=setup(()=>toolReply('tavo_web_search',{query:'码头'}));
+ h.lib.services={toolsEnabled:true,searchOn:true,search:{url:'https://search.example.test/service'}};
+ await go('start');go('skip');const n=h.playing.history.length;
+ h.setPermit(async()=>{throw Error('denied')});
+ node('say').value='查资料';await go('send');
+ assert.equal(calls.length,1);assert.equal(h.playing.history.length,n);
+});
+test('approved MCP tool uses the real service name, then returns a matching tool id to the model',async()=>{
+ const {go,h,calls,node}=setup((call,n)=>{
+  const o=call.req;
+  if(n===1)return toolReply('mcp_notes_123',{id:25});
+  if(!o.method)return reply('第 25 页');
+  return Response.json({jsonrpc:'2.0',id:o.id,result:o.method==='initialize'?{protocolVersion:'2025-06-18'}:{content:[{type:'text',text:'已找到'}]}})
+ });
+ h.lib.services={toolsEnabled:true,mcp:{url:'https://my.example.test/mcp'},tools:[{enabled:true,name:'notes.read',spec:{name:'mcp_notes_123',parameters:{type:'object'}}}]};
+ await go('start');go('skip');h.setPermit(async()=>true);
+ node('say').value='读笔记';await go('send');
+ assert.deepEqual(calls.map(x=>x.req.method),[undefined,'initialize','notifications/initialized','tools/call',undefined]);
+ assert.equal(calls[3].req.params.name,'notes.read');
+ assert.equal(calls[4].req.messages.at(-1).tool_call_id,'tc1');
+ assert.equal(h.playing.history.at(-1).wire[0].content,'第 25 页')
+})

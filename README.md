@@ -15,6 +15,6 @@
 
 ## 适用范围
 
-面向 Tavo 1.15 格式的兼容实现。原生界面与插件隔离页不同源。依赖主页面 DOM、任意远程脚本、后台常驻、未公开协议和特定供应商接口的插件可能无法工作。当前支持一个流式 HTTP MCP 服务供脚本调用，模型工具自动选择未开启。图片接口使用 OpenAI 兼容 JSON，决策接口使用 state/questions 与 answers。向量功能可使用本地词项检索或自行配置的 embedding。
+面向 Tavo 1.15 格式的兼容实现。原生界面与插件隔离页不同源。依赖主页面 DOM、任意远程脚本、后台常驻、未公开协议和特定供应商接口的插件可能无法工作。支持一个 Streamable HTTP MCP 服务。模型工具默认关闭。在「原生服务与密钥」配置服务并保存，再打开同一页面，读取 MCP 目录、勾选工具并开启模型工具。支持 OpenAI 兼容聊天的 JSON 和流式工具调用，每次执行均需确认，最多往返四轮。网页搜索接口接收 query 和 max_results，返回结果数组或 results 字段。图片接口使用 OpenAI 兼容 JSON，决策接口使用 state/questions 与 answers。向量功能可使用本地词项检索或自行配置的 embedding。
 
 仓库不包含第三方应用安装包及其源代码。Web/quickjs.js 保留 QuickJS 及 Emscripten 绑定的许可声明。

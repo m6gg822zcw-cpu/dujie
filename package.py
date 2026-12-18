@@ -65,8 +65,11 @@ swap('<input id="say" placeholder=','<textarea rows="1" id="say" placeholder=')
 swap('maxlength="16000"><button class="gold" data-go="send"','maxlength="16000"></textarea><button class="gold" data-go="send"')
 swap("e.target.id==='say'&&!e.isComposing", "e.target.id==='say'&&!e.shiftKey&&!e.isComposing")
 swap("Promise.all([restore(),window.DJEjs?.ready]).finally(()=>{personaInit();","djInstall();Promise.all([djRestore(),window.DJEjs?.ready]).finally(()=>{djLaunchReady=true;personaInit();")
+swap("const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);", "djToolAttach(p,built.body);const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);")
+swap("const res=await DJProvider.request({provider:p.provider,stream:p.stream", "const res=await djChatRequest({provider:p.provider,stream:p.stream")
+swap('job.parts.set(p.key,full);interim()}});','job.parts.set(p.key,full);interim()}},s,p.name);')
 extensions=[]
-for name in ['native','catalog','vector','theme','files','processors','services']:
+for name in ['native','catalog','vector','theme','files','processors','services','tools']:
  source=read(name+'.js')
  if 'function setupDJ' in source:
   start=source.index('function setupDJ')

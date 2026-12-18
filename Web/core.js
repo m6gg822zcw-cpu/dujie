@@ -1341,11 +1341,87 @@
     return content.filter(x => x && !x.thought && ['text','output_text'].includes(x.type) &&
       typeof x.text === 'string').map(x => x.text).join('');
   }
-  function finish(reason, text, usage, complete) {
+  // API-provided function requests stay out of the text stream. The host,
+  // never the transport, decides which advertised functions may run.
+  function toolCollector(guard) {
+    const slots = new Map();
+    let reasoning = '';
+    const invalid = () => fail('工具调用格式无效或返回不完整，本轮未执行工具。');
+    const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+    function append(message, streaming, finished) {
+      if (message == null) return;
+      if (!object(message) || message.function_call != null) invalid();
+      if (message.reasoning_content != null) {
+        if (typeof message.reasoning_content !== 'string' || finished && message.reasoning_content) invalid();
+        reasoning += message.reasoning_content;
+      }
+      const parts = message.tool_calls;
+      if (parts == null) return;
+      if (!Array.isArray(parts) || finished && parts.length) invalid();
+      const seen = new Set();
+      for (const [position,part] of parts.entries()) {
+        if (!object(part)) invalid();
+        const index = !streaming && part.index === undefined ? position : part.index;
+        if (!Number.isSafeInteger(index) || index < 0 || seen.has(index)) invalid();
+        seen.add(index);
+        const slot = slots.get(index) || {id:'',type:'',function:{name:'',arguments:''}};
+        if (part.type != null) {
+          if (part.type !== 'function') invalid();
+          slot.type = part.type;
+        }
+        if (part.id != null) {
+          if (typeof part.id !== 'string' || !part.id || /[\s\0]/.test(part.id) || slot.id && slot.id !== part.id) invalid();
+          slot.id = part.id;
+        }
+        if (part.function != null) {
+          if (!object(part.function)) invalid();
+          for (const key of ['name','arguments']) {
+            const value = part.function[key];
+            if (value == null) continue;
+            if (typeof value !== 'string') invalid();
+            slot.function[key] += value;
+          }
+        } else if (!streaming || !part.id && !part.type) invalid();
+        slots.set(index,slot);
+      }
+    }
+    function result(text,usage) {
+      if (!slots.size) invalid();
+      const ids = new Set(), toolCalls = [];
+      guard(reasoning);
+      for (let i=0;i<slots.size;i++) {
+        const item = slots.get(i);
+        if (!item?.id || ids.has(item.id) || item.type !== 'function') invalid();
+        const fn = item.function;
+        if (!fn.name || /[\s\x00-\x1f]/.test(fn.name) || !fn.arguments.trim()) invalid();
+        guard(item.id); guard(fn.name); guard(fn.arguments);
+        let values;
+        try {
+          values = JSON.parse(fn.arguments,(key,value) => {
+            guard(key);
+            if (typeof value === 'string') guard(value);
+            if (typeof value === 'number' && !Number.isFinite(value)) invalid();
+            return value;
+          });
+        } catch(e) {
+          if (e instanceof TransportError) throw e;
+          invalid();
+        }
+        if (!object(values)) invalid();
+        ids.add(item.id);toolCalls.push(item);
+      }
+      return {text,finishReason:'tool_calls',usage:usage ?? null,toolCalls,
+        ...(reasoning ? {reasoningContent:reasoning} : {})};
+    }
+    return {append,result,hasCalls:() => slots.size > 0};
+  }
+  function finish(reason, text, usage, complete, tools) {
     if (['length','max_tokens','max_output_tokens'].includes(reason))
       fail('回复已达长度上限，本轮未完成。请提高输出上限或缩短上下文后重试。');
+    if (reason === 'tool_calls' && tools) return tools.result(text,usage);
     if (['tool_calls','function_call'].includes(reason)) fail('模型请求了工具调用，本轮尚未生成完整正文。');
     if (reason === 'content_filter') fail('接口过滤了本轮回复。');
+    if (tools?.hasCalls()) fail('工具调用缺少正确的结束标记，本轮未执行工具。');
     if (!complete && !reason) fail('流式回复在结束标记前断开，本轮未完成。');
     if (reason && !['stop','end_turn','stop_sequence','eos','eos_token','completed'].includes(reason))
       fail('接口未正常结束生成，请重试。');
@@ -1361,7 +1437,7 @@
     if (!names.length) fail('接口没有返回可用的模型名，可手动填写。');
     return [...new Set(names)];
   }
-  function sse(emit) {
+  function sse(emit,tools) {
     let content = '', reason = '', usage, ended = false, event = [], tail = '', cr = false;
     function frame() {
       const data = event.join('\n').trim(); event = [];
@@ -1373,7 +1449,12 @@
       if (!Array.isArray(p?.choices)) return;
       const choice = p.choices.find(c => c && Number(c.index ?? 0) === 0);
       if (!choice) return;
-      const delta = textOf((choice.delta ?? choice.message)?.content);
+      const message = choice.delta ?? choice.message;
+      if (tools) {
+        if (reason && choice.finish_reason) fail('接口返回了重复的结束标记。');
+        tools.append(message,choice.delta != null,!!reason);
+      }
+      const delta = textOf(message?.content);
       if (delta) {
         if (reason) fail('结束标记后仍有正文，接口响应异常。');
         content += delta;
@@ -1405,10 +1486,10 @@
     return {push, result() {
       if (!ended && tail) line(tail);
       frame();
-      return finish(reason, content, usage, ended);
+      return finish(reason, content, usage, ended,tools);
     }};
   }
-  async function decode(res, kind, emit, signal, progress) {
+  async function decode(res, kind, emit, signal, progress, tools) {
     const chat = kind === 'chat';
     let stream, raw = '', mode = chat ? '' : 'json', size = 0;
     const feed = chunk => {
@@ -1418,7 +1499,7 @@
       if (mode === 'json' || !raw.trimStart()) return false;
       if (/^\s*[\[{]/.test(raw)) { mode = 'json'; return false; }
       mode = 'sse';
-      stream = sse(emit);
+      stream = sse(emit,tools);
       return stream.push(raw.trimStart());
     };
     if (res.body?.getReader) {
@@ -1452,11 +1533,12 @@
     checkPayload(p);
     const c = Array.isArray(p?.choices) && p.choices.find(x => x && Number(x.index ?? 0) === 0);
     if (!c?.message) fail('接口未返回 Chat Completions 消息，请检查模型与接口协议。');
-    const result = finish(c.finish_reason, textOf(c.message.content), p.usage, true);
-    emit(result.text, result.text);
+    tools?.append(c.message,false,false);
+    const result = finish(c.finish_reason, textOf(c.message.content), p.usage, true,tools);
+    if (result.text) emit(result.text, result.text);
     return result;
   }
-  async function run(kind, {url,key,body,signal,onDelta}) {
+  async function run(kind, {url,key,body,signal,onDelta,acceptTools}) {
     if (signal?.aborted) throw cancelled();
     const path = endpoint(url,kind);
     const token = String(key ?? '').trim().replace(/^Bearer\s+/i,'');
@@ -1500,7 +1582,10 @@
         fail('HTTP ' + status + ' · ' + (httpErrors[status] || '接口暂时不可用，请稍后重试。'));
       }
       progress();
-      return decode(res,kind,emit,ctrl.signal,progress);
+      const tools = chat && acceptTools === true ? toolCollector(field => {
+        if (token && field.includes(token)) fail('接口回显了敏感信息，本次响应已丢弃。');
+      }) : null;
+      return decode(res,kind,emit,ctrl.signal,progress,tools);
     }
     signal?.addEventListener('abort',stop,{once:true});
     total = setTimeout(expire,chat ? 600000 : 30000);
