@@ -8,7 +8,7 @@ function rfPluginSettings(p){
  const list=rfPermissionList(p);
  const rows=list.map(({key,label})=>'<div class="row"><span>'+esc(label)+'</span>'+btn('plugRevoke','撤销','link',JSON.stringify([p.id,key]))+'</div>').join('');
  return '<section class="rf-grants"><div class="row"><span>进入聊天自动挂载</span>'+
-  (p.rfAuto?btn('plugAutoOff','关闭','link',p.id):p.enabled?btn('plugAutoOn','开启','link',p.id):'<small>启用插件后可选</small>')+
+  (p.rfAuto?btn('plugAutoOff','已开启 · 关闭','link',p.id):p.enabled?btn('plugAutoOn','开启','link',p.id):'<small>启用插件后可选</small>')+
   '</div><details class="advanced"><summary>已记住的权限（'+list.length+'）</summary>'+
   (rows?rows+btn('plugRevoke','全部撤销','link',JSON.stringify([p.id,null])):'<p class="hint">需要授权时，可选择「允许并不再询问」。</p>')+
   '</details></section>'

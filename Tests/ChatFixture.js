@@ -110,7 +110,38 @@ window.__runChatFixture = async () => {
   if (running() !== initial) throw Error('Chat runtime restarted during send');
   await probe(2);
   if (fragments()[0].frame !== initialFrame) throw Error('Chat iframe replaced during send');
+  // Verify the real permission dialog, persistence across fresh chat frames, and revocation.
+  const permit = () => document.querySelector('dialog.frontPermit[open]');
+  const choose = async text => {
+    await wait(permit, 'Missing permission prompt');
+    const button = Array.from(permit().querySelectorAll('button')).find(node=>node.textContent===text);
+    if (!button || !button.getBoundingClientRect().width) throw Error('No permission button '+text);
+    button.click()
+  };
+  const grant = frontRPC(fragments()[0], 'message.count', []);
+  await choose('允许并不再询问');
+  if (!(await grant) || rfPermissionList(plugin).length!==1) throw Error('Grant was not remembered');
+  const cloned = JSON.parse(JSON.stringify(plugin));
+  if (rfPermissionList(cloned).length!==1 || rfPermissionList(plugRecord(cloned,plugin)).length) throw Error('Install lifetime');
+  rfSetAuto(plugin.id,true); close();
+  nav('home');
+  if (running() || frames().length) throw Error('Leaked old chat plugin');
+  boot();enter();
+  await wait(() => running()?.ready && fragments()[0]?.ready, 'Automatic activation failed');
+  if (fragments()[0].frame===initialFrame) throw Error('Old frame reused across sessions');
+  const again = frontRPC(fragments()[0], 'message.count', []);
+  let answer = null; again.then(value=>{answer=value});
+  await wait(() => answer!=null || permit(), 'Permission did not resolve');
+  if (permit() || !(await again)) throw Error('Remembered permission was requested twice');
+  plugInfo(plugin.id);
+  const remove = document.querySelector('#dialog [data-go="plugRevoke"]');
+  if (!remove) throw Error('No revoke control');
+  remove.click(); close();
+  if (rfPermissionList(plugin).length) throw Error('Permission not revoked');
+  const fresh = frontRPC(fragments()[0], 'message.count', []);
+  await choose('允许本页');
+  if (!(await fresh) || rfPermissionList(plugin).length) throw Error('Temporary permission persisted');
   pluginStop(plugin.id);
   if (running() || frames().length) throw Error('Plugin did not stop cleanly');
-  return 'OK · .tpg · permission digest · chat:opened · htmlFragments DOM + metadata · startup relay · message:added · retained iframe · stop';
+  return 'OK · .tpg · permission digest · chat:opened · htmlFragments DOM + metadata · startup relay · message:added · retained iframe · automatic activation · remembered and revoked permission · stop';
 };

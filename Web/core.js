@@ -6589,7 +6589,7 @@ function plugSafety(p){
  const warnings=[...plugList(p.warnings)];
  const unsupported=perms.filter(x=>!['input','message','chat','generate','variable','character','persona','lorebook','preset','regex','storage','ui','file'].includes(x));
  if(unsupported.length)warnings.push('未开放或需额外支持的权限 · '+unsupported.join('、'));
- if(perms.includes('generate'))warnings.push('模型调用需要另行确认。');
+ if(perms.includes('generate'))warnings.push('调用模型可能产生费用，请按需授权。');
  if(p.manifest?.contributes?.fileProcessors?.length)warnings.push('文件处理器需要原生支持。');
  const labels=perms.map(k=>Object.hasOwn(plugPermNames,k)?plugPermNames[k]:k).join('、');
  return `<p class="plug-hint">声明权限　${esc(labels||'未声明')}</p>${warnings.length?'<div class="tip">'+warnings.map(x=>'<p>'+esc(x)+'</p>').join('')+'</div>':''}`
@@ -7651,7 +7651,7 @@ function frontHub(){
  const active=frontSession();
  frontBack=null;
  const role=frontMessages(active).at(-1)?.role==='user'?'user':'character';
- const shortcuts=Array.from(frontRunning.values()).map(c=>btn('frontPin','停止 · '+c.p.name,'link',c.p.id,'puzzle')).join('')+pluginShortcuts(role)+plugPackages().map(p=>pluginActions(p).filter(x=>x.kind==='htmlFragments').map(x=>plugActionLink(p,x)).join('')).join('');
+ const shortcuts=(active?plugPackages().filter(p=>p.enabled).map(p=>btn('frontPin',(frontRunning.has(p.id)?'停止 · ':'挂载 · ')+p.name,'link',p.id,'puzzle')).join(''):'')+pluginShortcuts(role)+plugPackages().map(p=>pluginActions(p).filter(x=>x.kind==='htmlFragments').map(x=>plugActionLink(p,x)).join('')).join('');
  const toggle=(k,yes,t,h)=>`<div class="row front-line"><div><b>${t}</b><small>${h}</small></div><button role="switch" aria-label="${t}" aria-checked="${yes}" aria-pressed="${yes}" data-go="${k}" class="slide"></button></div>`;
  modal('前端与插件','puzzle',`<div class="front-nav">
  ${btn('plugPanel','Tavo 插件'+(count?' · '+count:''),'pill gold','','puzzle')+btn('regex','正则脚本','pill','','edit')+btn('frontLab','前端试验台','pill','','code')}</div>
@@ -7660,7 +7660,7 @@ function frontHub(){
  ${toggle('frontJs',frontTrust,'自动运行消息脚本','仅对本次打开有效。只为可信内容开启。')}
  <div class="front-demo-title"><b>交互示例</b>${btn('frontDemo','查看代码','link','','code')}</div>
  ${frontFrame(frontCompose(frontDefault),{},{kind:'test',title:'河灯示例'})}${frontDraftMarkup(null)}
- <p class="front-help">示例使用独立输入框。导入插件后需手动启用并打开。页面使用隔离环境，本地样式、图片与脚本可用，外部联网资源受限。</p>`);
+ <p class="front-help">导入后先启用插件，再选择「挂载」即可在聊天里使用。自动挂载与已记住的权限可在插件详情中管理。</p>`);
  $('dialog').classList.add('wide');frontAttach()
 }
 function pluginLaunch(id,kind='panel',actionId=''){
