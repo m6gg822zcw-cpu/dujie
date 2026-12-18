@@ -1,17 +1,12 @@
 # Create a separate simulator-only copy. Test commands cannot be dispatched to the device application.
 from pathlib import Path
 import subprocess, shutil, plistlib, time, json, platform
-def run(*args,capture=False,timeout=120):
+def run(*args,capture=False,timeout=240):
     print('Running', ' '.join(args[:4]),flush=True)
     cp=subprocess.run(args,check=True,timeout=timeout,stdout=subprocess.PIPE if capture else None,text=True)
     return cp.stdout.strip() if capture else None
 def sim(*args,**opts):
     return run('xcrun','simctl',*args,**opts)
-devices=json.loads(sim('list','devices','available','-j',capture=True))['devices']
-options=[x for name,rows in sorted(devices.items(),reverse=True) if '.iOS-' in name for x in rows if x['name'].startswith('iPhone') and x['isAvailable']]
-if not options:raise SystemExit('No iPhone simulator available')
-dev=options[0]['udid'];print('Testing',options[0]['name'],flush=True)
-if options[0]['state']!='Booted':sim('boot',dev,timeout=90)
 d=Path('build/Test')
 d.mkdir(parents=True,exist_ok=True)
 app=d/'Dujie.app'
@@ -37,11 +32,21 @@ js="""
    for(let i=0;i<90&&!frontDummy;i++)await new Promise(f=>setTimeout(f,100));
    check(frame&&frame.ready&&frontDummy,'plugin '+(frame?.fault||frame?.box?.querySelector('.front-status')?.textContent||'no frame'));
    const proof=frontDummy;
-   close();boot();enter();
+   close();p.rfAuto=true;boot();enter();
+   const fragment=()=>[...frontPool.values()].find(f=>f.p===p&&f.fragment&&!f.dead);
+   for(let i=0;i<120&&!fragment()?.ready;i++)await new Promise(f=>setTimeout(f,100));
+   const widget=fragment();
+   check(widget?.ready&&!widget.fault&&widget.fragmentId==='book'&&$('rfFeed').contains(widget.frame),'chat fragment '+(widget?.fault||'not ready'));
+   const view=widget.frame;
    const first=document.querySelector('#rfTurns .rf-peer .rf-bubble');
    check(first?.textContent.includes('先别应')&&document.querySelectorAll('#rfTurns .rf-narration').length===2,'dialogue split');
    $('say').value='你刚才听到了吗？';await rfSend();
    check(first.isConnected&&document.querySelector('.rf-mine .rf-bubble')?.textContent==='你刚才听到了吗？','retain and align');
+   check(fragment()?.frame===view&&view.isConnected&&!widget.fault,'fragment state');
+   frontRefresh(playing);
+   check(fragment()?.frame===view&&view.isConnected,'fragment refresh');
+   pluginStop(p.id);
+   check(!fragment()&&!frontRunning.has(p.id),'stop');
    rfSetMode(true);$('say').value='雨停了，我俯下身。';await rfSend();
    check(playing.history.at(-1).input==='（雨停了，我俯下身。）'&&document.querySelector('.rf-turn:last-child .userline .rf-narration')?.textContent==='雨停了，我俯下身。','action input');
    const row=playing.history.at(-1);
@@ -49,7 +54,7 @@ js="""
    drawScene();check(document.querySelectorAll('#rfTurns .rf-turn').length===18,'bounded history');
    rfAct('rfOlder');check(rfState.end===playing.history.length-18,'paging');rfAct('rfLatest');
    check(rfState.end===playing.history.length&&$('rfFeed').scrollWidth<=$('rfFeed').clientWidth+1,'latest');
-   await djNative('smokeResult',{value:'OK · QuickJS EJS · '+world().name+' · '+p.name+' · '+proof+' · 503 rounds / 18 visible · speech and actions'});
+   await djNative('smokeResult',{value:'OK · QuickJS EJS · '+world().name+' · '+p.name+' · '+proof+' · retained chat widget · 503 rounds / 18 visible · speech and actions'});
   }catch(e){await djNative('smokeResult',{value:'ERROR '+String(e?.message||e)})}
  })();return true
  }
@@ -78,6 +83,12 @@ sdk=run('xcrun','--sdk','iphonesimulator','--show-sdk-path',capture=True)
 target=platform.machine()+'-apple-ios17.0-simulator'
 run('xcrun','--sdk','iphonesimulator','swiftc','-sdk',sdk,'-target',target,'-parse-as-library','-swift-version','5','-module-name','Dujie',str(d/'App.swift'),*[str(x) for x in Path('Dujie').glob('*.swift') if x.name!='App.swift'],'-o',str(app/'Dujie'))
 run('codesign','--force','--sign','-',str(app))
+# Avoid running Xcode processes while a new device is booting.
+devices=json.loads(sim('list','devices','available','-j',capture=True))['devices']
+options=[x for name,rows in sorted(devices.items(),reverse=True) if '.iOS-' in name for x in rows if x['name'].startswith('iPhone') and x['isAvailable']]
+if not options:raise SystemExit('No iPhone simulator available')
+dev=options[0]['udid'];print('Testing',options[0]['name'],flush=True)
+if options[0]['state']!='Booted':sim('boot',dev,timeout=90)
 sim('bootstatus',dev,timeout=360)
 try:
     sim('install',dev,str(app))
