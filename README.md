@@ -1,10 +1,16 @@
-# 渡界 · iOS 4.0
+# 软饭馆 · iOS 4.1
 
 独立的 iOS 17+ 角色扮演客户端。SwiftUI 穿越大厅与 UIKit 宿主负责导航、文件访问、钥匙串、朗读和 URLSession 网络。WebKit 负责本机内置的编辑器、对话与脚本运行环境。无需另外部署网页。
 
+## 聊天
+
+角色在左侧，你在右侧。场景和动作居中显示为旁白。混排文字按角色名、引号、动作标记和常见句式分段，原始消息用于存档和请求。无明确标点的句子可能被误判。点击「旁白」会用全角括号包裹下一条输入。
+
+每次展示最多 18 轮，聊天顶部可以继续翻看更早记录。工具可从「＋」或顶部菜单打开。前两轮以外的历史交互消息点击后再加载。保留 4.0 的应用标识与存档位置。
+
 ## 构建
 
-使用装有完整 Xcode 和 Node.js 22 的 Mac，运行 `bash build-ios.sh`。GitHub Actions 的 **Dujie unsigned iOS** 工作流使用相同命令。输出 `build/Dujie-4.0.0-unsigned.ipa` 只面向 arm64 实机，安装前需要自行签名。未包含证书、账号或接口密钥。
+使用装有完整 Xcode 和 Node.js 22 的 Mac，运行 `bash build-ios.sh`。GitHub Actions 的 **RuanFanGuan unsigned iOS** 工作流使用相同命令。输出 `build/RuanFanGuan-4.1.0-unsigned.ipa` 只面向 arm64 实机，安装前需要自行签名。未包含证书、账号或接口密钥。
 
 ## 使用
 

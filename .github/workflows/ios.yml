@@ -1,4 +1,4 @@
-name: Dujie unsigned iOS
+name: RuanFanGuan unsigned iOS
 on:
   workflow_dispatch:
   push:
@@ -28,8 +28,8 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Dujie-iOS-unsigned
-          path: build/Dujie-4.0.0-unsigned.ipa
+          name: RuanFanGuan-iOS-unsigned
+          path: build/RuanFanGuan-4.1.0-unsigned.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -39,3 +39,23 @@ jobs:
       - name: Exercise SwiftUI launch and WKWebView on iPhone simulator
         timeout-minutes: 12
         run: python3 Tests/simulator.py
+
+  chatpreview:
+    name: WKWebView chat check
+    runs-on: macos-26
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise real chat renderer
+        run: |
+          python3 package.py build/Payload/Dujie.app
+          swiftc -parse-as-library -swift-version 5 Tests/ChatPreview.swift -o build/preview
+          build/preview build/Payload/Dujie.app/Web/index.html build/chat.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RuanFanGuan-Chat
+          path: build/chat.png
+          if-no-files-found: error
+          retention-days: 14

@@ -52,7 +52,7 @@ swap("if(path==='generate')return frontGenerate(c,args);","if(path==='generate')
 app=app[:app.index("async function frontGenerate(c,args)")] +app[app.index("async function frontRPC(c,path,args)"):]
 swap('网页版暂不支持','当前尚不支持')
 swap("if(to==='home')return;","if(to==='home'){djHomeSoon();return}")
-swap("function persist(){\n revision++;","function persist(){\n revision++;if(djPort){clearTimeout(djSaving);djSaving=setTimeout(djSaveNow,170);return djCanSave}")
+swap("function persist(){\n revision++;","function persist(){\n revision++;if(djPort){clearTimeout(djSaving);djSaving=setTimeout(djSaveNow,480);return djCanSave}")
 swap("lib.api=draft;secrets=tempKeys.slice();","lib.api=draft;secrets=tempKeys.slice();if(lib.vault)djVaultStore().catch(e=>toast(e.message));")
 swap("vectorSecret=key;lib.vector=cfg;","vectorSecret=key;lib.vector=cfg;if(lib.vault)djVaultStore().catch(e=>toast(e.message));")
 swap("密钥仅在当前页面使用，重新打开后请重新填写","默认仅在运行期间保存密钥，可在「原生服务与密钥」开启钥匙串")
@@ -61,15 +61,13 @@ swap("聊天密钥与向量密钥只在页面内存中保留。","可选用 iOS 
 swap('<div class="row"><span>前端渲染</span>',"""<div class="row"><span>iOS 服务</span>${btn('djServices','原生服务与密钥','link','','tune')}</div>
  <div class="row"><span>导入数据</span>${btn('djImport','从文件导入','link','','import')}</div>
  <div class="row"><span>前端渲染</span>""")
-swap('<input id="say" placeholder=','<textarea rows="1" id="say" placeholder=')
-swap('maxlength="16000"><button class="gold" data-go="send"','maxlength="16000"></textarea><button class="gold" data-go="send"')
 swap("e.target.id==='say'&&!e.isComposing", "e.target.id==='say'&&!e.shiftKey&&!e.isComposing")
 swap("Promise.all([restore(),window.DJEjs?.ready]).finally(()=>{personaInit();","djInstall();Promise.all([djRestore(),window.DJEjs?.ready]).finally(()=>{djLaunchReady=true;personaInit();")
 swap("const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);", "djToolAttach(p,built.body);const provider=p.provider||'openai',body=DJProvider.build(built.body,provider);")
 swap("const res=await DJProvider.request({provider:p.provider,stream:p.stream", "const res=await djChatRequest({provider:p.provider,stream:p.stream")
 swap('job.parts.set(p.key,full);interim()}});','job.parts.set(p.key,full);interim()}},s,p.name);')
 extensions=[]
-for name in ['native','catalog','vector','theme','files','processors','services','tools']:
+for name in ['native','catalog','vector','theme','files','processors','services','tools','speech','chat']:
  source=read(name+'.js')
  if 'function setupDJ' in source:
   start=source.index('function setupDJ')
@@ -78,6 +76,7 @@ for name in ['native','catalog','vector','theme','files','processors','services'
   add('  window.tavo = sdk;', '  ('+sdk+')(sdk,rpc,boot);')
  extensions.append(source)
 add("function act(go,id,el){",'\n'.join(extensions))
+app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 4.1')
 app=app.replace('<!--',r'\x3c!--').replace('</script',r'<\/script')
 Path('build').mkdir(exist_ok=True)
 Path('build/combined.js').write_text(app)
@@ -86,6 +85,7 @@ html=html.replace('.compose input','.compose textarea').replace('</style>',"""#s
 .dj-import{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0}.dj-import .pill{justify-content:center}
 #dialog input,#dialog textarea,#dialog select{font-size:16px}#dialog .stack select{max-width:100%}
 </style>""",1)
+html=html.replace('渡界','软饭馆').replace('</style>',read('chat.css')+'</style>',1)
 for img in (web/'media').glob('*.webp'):
  html=html.replace('!!'+img.name+'!!',base64.b64encode(img.read_bytes()).decode('ascii'))
  shutil.copyfile(img,dest/img.name)

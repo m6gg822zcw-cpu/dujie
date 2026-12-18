@@ -173,7 +173,7 @@ private final class DJHTTPStream: NSObject, URLSessionDataDelegate, @unchecked S
     let token: UUID
     private let queue = DispatchQueue(label: "dujie.http.stream", qos: .userInitiated)
     private let send: @Sendable (DJHTTPEvent) -> Void
-    private let blockSize = 48 * 1024
+    private let blockSize = 96 * 1024
     private var session: URLSession?
     private var receivedHeaders = false
     private var ended = false
@@ -273,7 +273,7 @@ private final class DJHTTPStream: NSObject, URLSessionDataDelegate, @unchecked S
         if buffer.count >= blockSize { flush() }
         if !buffer.isEmpty && !flushPending {
             flushPending = true
-            queue.asyncAfter(deadline: .now() + .milliseconds(30)) { [weak self] in
+            queue.asyncAfter(deadline: .now() + .milliseconds(40)) { [weak self] in
                 guard let self = self else { return }
                 self.flushPending = false
                 self.flush()

@@ -102,9 +102,22 @@ function djHomeSoon(){
    cast:team().slice(0,4).map(x=>({id:x.id,name:x.name,avatar:x.face!=null?'cast'+x.face:''}))}).catch(e=>toast(e.message))
  },80)
 }
+let djSavedRevision=-1,djWriting=null,djSaveQueued=false;
 function djSaveNow(){
- if(!djPort||!djCanSave)return;clearTimeout(djSaving);
- try{const value=JSON.stringify(lib);djNative('save',{value}).catch(e=>toast('存档失败 · '+e.message))}catch(e){toast('无法保存 · '+e.message)}
+ if(!djPort||!djCanSave)return;
+ clearTimeout(djSaving);
+ if(djSavedRevision===revision)return;
+ if(djWriting){djSaveQueued=true;return djWriting}
+ const rev=revision;
+ try{
+  const value=JSON.stringify(lib);
+  djWriting=djNative('save',{value}).then(()=>{djSavedRevision=rev}).catch(e=>toast('存档失败 · '+e.message)).finally(()=>{
+   djWriting=null;
+   const pending=djSaveQueued;djSaveQueued=false;
+   if(revision!==rev&&(pending||document.hidden))djSaveNow()
+  });
+  return djWriting
+ }catch(e){toast('无法保存 · '+e.message)}
 }
 async function djVaultStore(){
  if(!djPort)return;

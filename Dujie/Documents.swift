@@ -278,7 +278,7 @@ private enum DocumentIO {
             .union(CharacterSet(charactersIn: "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}"))
         let name = input.components(separatedBy: banned).joined(separator: "_")
             .trimmingCharacters(in: CharacterSet(charactersIn: " .").union(.whitespacesAndNewlines))
-        guard !name.isEmpty else { return "渡界导出" }
+        guard !name.isEmpty else { return "软饭馆导出" }
         if name.utf8.count <= 240 { return name }
         let ext = (name as NSString).pathExtension
         let suffix = ext.isEmpty || ext.utf8.count > 24 ? "" : "." + ext
@@ -287,6 +287,6 @@ private enum DocumentIO {
             if prefix.utf8.count + character.utf8.count + suffix.utf8.count > 240 { break }
             prefix.append(character)
         }
-        return (prefix.isEmpty ? "渡界导出" : prefix) + suffix
+        return (prefix.isEmpty ? "软饭馆导出" : prefix) + suffix
     }
 }

@@ -36,7 +36,20 @@ js="""
    const frame=[...frontPool.values()].find(x=>x.p===p);
    for(let i=0;i<90&&!frontDummy;i++)await new Promise(f=>setTimeout(f,100));
    check(frame&&frame.ready&&frontDummy,'plugin '+(frame?.fault||frame?.box?.querySelector('.front-status')?.textContent||'no frame'));
-   await djNative('smokeResult',{value:'OK · QuickJS EJS · '+world().name+' · '+p.name+' · '+frontDummy});
+   const proof=frontDummy;
+   close();boot();enter();
+   const first=document.querySelector('#rfTurns .rf-peer .rf-bubble');
+   check(first?.textContent.includes('先别应')&&document.querySelectorAll('#rfTurns .rf-narration').length===2,'dialogue split');
+   $('say').value='你刚才听到了吗？';await rfSend();
+   check(first.isConnected&&document.querySelector('.rf-mine .rf-bubble')?.textContent==='你刚才听到了吗？','retain and align');
+   rfSetMode(true);$('say').value='雨停了，我俯下身。';await rfSend();
+   check(playing.history.at(-1).input==='（雨停了，我俯下身。）'&&document.querySelector('.rf-turn:last-child .userline .rf-narration')?.textContent==='雨停了，我俯下身。','action input');
+   const row=playing.history.at(-1);
+   for(let i=0;i<500;i++)playing.history.push({...row,frontKey:uid()});
+   drawScene();check(document.querySelectorAll('#rfTurns .rf-turn').length===18,'bounded history');
+   rfAct('rfOlder');check(rfState.end===playing.history.length-18,'paging');rfAct('rfLatest');
+   check(rfState.end===playing.history.length&&$('rfFeed').scrollWidth<=$('rfFeed').clientWidth+1,'latest');
+   await djNative('smokeResult',{value:'OK · QuickJS EJS · '+world().name+' · '+p.name+' · '+proof+' · 503 rounds / 18 visible · speech and actions'});
   }catch(e){await djNative('smokeResult',{value:'ERROR '+String(e?.message||e)})}
  })();return true
  }
@@ -80,4 +93,4 @@ try:
     print(outcome,flush=True)
     if not outcome.startswith('OK'):raise SystemExit(1)
 finally:
-    sim('shutdown',dev)
+    subprocess.run(['xcrun','simctl','shutdown',dev],check=False,timeout=180)

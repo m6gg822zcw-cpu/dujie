@@ -56,10 +56,13 @@ private enum Vault {
     private var home: UIHostingController<HomeView>?
     private var ready = false
     private var queued = [[String:Any]]()
-    private let synth = AVSpeechSynthesizer()
+    private lazy var synth = AVSpeechSynthesizer()
     private lazy var documents = DocumentHub(owner:self)
     private let ioQueue = DispatchQueue(label:"dujie.save")
-    private lazy var network = NativeNetwork { [weak self] payload in self?.event("net",payload) }
+    private lazy var network = NativeNetwork { [weak self] payload in self?.queuePacket(payload) }
+    private var packets: [[String:Any]] = []
+    private var packetFlushScheduled = false
+    private var removeLobby: DispatchWorkItem?
     private var deadline: DispatchWorkItem?
     private let root = Bundle.main.resourceURL!.appendingPathComponent("Web",isDirectory:true)
     private var mainURL: URL { root.appendingPathComponent("index.html") }
@@ -74,8 +77,9 @@ private enum Vault {
         config.allowsInlineMediaPlayback = true
         config.websiteDataStore = .default()
         web = WKWebView(frame:.zero,configuration:config)
-        web.isOpaque = false
-        web.backgroundColor = .clear
+        web.isOpaque = true
+        web.backgroundColor = view.backgroundColor
+        web.scrollView.backgroundColor = view.backgroundColor
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.bounces = false
         web.allowsBackForwardNavigationGestures = false
@@ -93,6 +97,7 @@ private enum Vault {
     private func reloadApp() {
         ready = false
         network.cancelAll()
+        packets.removeAll()
         display(HomeData())
         deadline?.cancel()
         let task = DispatchWorkItem { [weak self] in
@@ -104,15 +109,38 @@ private enum Vault {
         web.loadFileURL(mainURL,allowingReadAccessTo:root)
     }
     private func display(_ model:HomeData) {
+        removeLobby?.cancel()
+        removeLobby = nil
+        if let home, home.rootView.data == model {
+            home.view.isHidden = false
+            return
+        }
         let content = HomeView(data:model) { [weak self] name,id in self?.command(name,id) }
         if let home {home.rootView = content; home.view.isHidden = false;return}
         let host = UIHostingController(rootView:content)
         addChild(host);mount(host.view);host.didMove(toParent:self);home = host
     }
+    // Brief tool visits can reuse the existing view. During longer sessions,
+    // release the hidden SwiftUI layout and all its keyboard/safe-area updates.
+    private func hideLobby() {
+        guard let host = home, !host.view.isHidden else { return }
+        host.view.isHidden = true
+        let task = DispatchWorkItem { [weak self, weak host] in
+            guard let self, let host, self.home === host,
+                  host.view.isHidden, host.presentedViewController == nil else { return }
+            host.willMove(toParent:nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            self.home = nil
+            self.removeLobby = nil
+        }
+        removeLobby = task
+        DispatchQueue.main.asyncAfter(deadline:.now() + 1.5,execute:task)
+    }
     private func command(_ name:String,_ id:String) {
         if name == "reload" {reloadApp();return}
         guard ready else {return}
-        home?.view.isHidden = true
+        hideLobby()
         event("action",["go":name,"id":id])
     }
     func openDocument(_ url:URL) {
@@ -126,7 +154,7 @@ private enum Vault {
     }
     private func flush() {
         if ready && !queued.isEmpty {
-            home?.view.isHidden = true
+            hideLobby()
             let items = queued;queued.removeAll()
             event("incoming",["items":items])
         }
@@ -142,7 +170,7 @@ private enum Vault {
         display(data)
     }
     private func alert(_ message:String) {
-        let box = UIAlertController(title:"渡界",message:message,preferredStyle:.alert)
+        let box = UIAlertController(title:"软饭馆",message:message,preferredStyle:.alert)
         box.addAction(UIAlertAction(title:"好",style:.default))
         (presentedViewController ?? self).present(box,animated:true)
     }
@@ -150,6 +178,25 @@ private enum Vault {
         web.callAsyncJavaScript("return await window.dujieReceive(kind, payload);",arguments:["kind":name,"payload":data],in:nil,in:.page,completionHandler:{ [weak self] result in
             if case .failure(_) = result, name == "action" { self?.fail("页面响应中断，请重新载入。") }
         })
+    }
+    // Keep header, body and completion packets in arrival order. Multiple
+    // characters streaming together share a WebKit IPC call per short burst.
+    private func queuePacket(_ packet: [String:Any]) {
+        packets.append(packet)
+        if packets.count >= 4 { flushPackets(); return }
+        guard !packetFlushScheduled else { return }
+        packetFlushScheduled = true
+        DispatchQueue.main.asyncAfter(deadline:.now() + .milliseconds(12)) { [weak self] in
+            self?.packetFlushScheduled = false
+            self?.flushPackets()
+        }
+    }
+    private func flushPackets() {
+        guard !packets.isEmpty else { return }
+        let batch = packets
+        packets.removeAll()
+        web.callAsyncJavaScript("for (const packet of batch) window.dujieReceive('net',packet);",
+                                arguments:["batch":batch],in:nil,in:.page,completionHandler:nil)
     }
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void) {
         guard let frame = action.targetFrame,let url = action.request.url else {decisionHandler(.cancel);return}
@@ -165,7 +212,7 @@ private enum Vault {
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {reloadApp()}
     func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping(Bool)->Void) {
         guard frame.isMainFrame,presentedViewController == nil else {completionHandler(false);return}
-        let a = UIAlertController(title:"渡界",message:message,preferredStyle:.alert)
+        let a = UIAlertController(title:"软饭馆",message:message,preferredStyle:.alert)
         a.addAction(UIAlertAction(title:"取消",style:.cancel){_ in completionHandler(false)})
         a.addAction(UIAlertAction(title:"确定",style:.default){_ in completionHandler(true)})
         present(a,animated:true)
@@ -193,7 +240,7 @@ private enum Vault {
                 }
             case "export":
                 guard let raw = p["data"] as? String, let bytes = Data(base64Encoded:raw) else {replyHandler(nil,"无效的文件");return}
-                documents.export(name:p["name"] as? String ?? "渡界导出",data:bytes,share:p["share"] as? Bool == true){r in
+                documents.export(name:p["name"] as? String ?? "软饭馆导出",data:bytes,share:p["share"] as? Bool == true){r in
                     switch r {case .success(let ok):replyHandler(ok,nil);case .failure(let e):replyHandler(nil,e.localizedDescription)}
                 }
             case "request":try network.start(p);replyHandler(true,nil)

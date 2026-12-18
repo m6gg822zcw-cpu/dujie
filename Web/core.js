@@ -3267,7 +3267,7 @@ function renderHome(){
  $('party').innerHTML=list.slice(0,m).map(c=>`<button data-go="profile" data-id="${c.id}" aria-label="${esc(c.name)}">${portrait(c,'')}<span>${esc(c.name)}</span></button>`).join('')+
  (list.length===4?'':`<button data-go="cast" class="add"><span class="pic">${list.length>4?'+'+(list.length-3):ic('plus')}</span><span>${list.length>4?'全部':'添加'}</span></button>`);
 }
-function nav(to,keep=false){frontDrop();
+function nav(to,keep=false){frontDrop();rfRelease();
  const pos=$('page').scrollTop;close();current=to;
  $('app').hidden=false;$('loading').hidden=true;$('scene').hidden=true;body.classList.remove('play','clear');
  body.classList.toggle('sub',to!=='home');$('home').hidden=$('hideUI').hidden=to!=='home';$('page').hidden=to==='home';
@@ -3943,11 +3943,7 @@ async function liveStep(input,retry=false){
    const scope=scriptScope(s,p.key==='joint'?s.ids.map(char):[char(p.key)],input);
    return regexActive('assistant','display',scope)||regexActive('assistant','receive',scope)
  });
- function interim(){
- const el=$('pending');if(!el)return;
- el.textContent=plans.map(p=>p.name+'　'+(holdRaw?job.errs.get(p.key)||(job.done.has(p.key)?'已收到回复':'正在回应，完成后应用正则…'):job.done.get(p.key)?.text||job.parts.get(p.key)||job.errs.get(p.key)||'正在回应…')).join('\n\n');
- const box=el.parentElement;box.scrollTop=box.scrollHeight
- }
+ function interim(){rfStream(job,plans,holdRaw)}
  interim();
  const todo=plans.filter(p=>!job.done.has(p.key));
  async function runner(){
@@ -3995,7 +3991,7 @@ function boot(guests=[]){
  let idx=0;
  function step(){
  if(idx>=stages.length){enter();return}
- $('stage').textContent=stages[idx];$('progress').style.width=[17,43,74,100][idx++]+'%';openingTimer=setTimeout(step,lib.prefs.fx?500:120)
+ $('stage').textContent=stages[idx];$('progress').style.width=[17,43,74,100][idx++]+'%';openingTimer=setTimeout(step,lib.prefs.fx?190:35)
  }
  step()
 }
@@ -4056,15 +4052,6 @@ function sceneTurn(s,r,offset=0,budget=scriptBudget()){
  });
  return {...r,input,lines,inputLayout:input!==r.input&&rxUsesLayout(input)};
 }
-function sceneTurns(s){
- if(!hasRxRules()&&typeof frontHasBlock!=='function'&&!s.history.some(r=>r.frontRows))return s.history;
- let offset=0;const budget=scriptBudget();
- return s.history.slice().reverse().map(r=>{
-  const shown=sceneTurn(s,r,offset,budget);
-  offset+=(r.wire?.length??1)+(r.input?1:0);
-  return shown
- }).reverse()
-}
 function renderFrame(text,s,roundIndex,stage,speaker,depth,index,view,wireIndex=0){
  if(!text||typeof frontMarkup!=='function')return '';
  try{
@@ -4074,42 +4061,13 @@ function renderFrame(text,s,roundIndex,stage,speaker,depth,index,view,wireIndex=
 function mountFrames(root){
  if(typeof frontMount==='function')frontMount(root)
 }
-function drawScene(){
- const s=playing,w=world(s.wid),r=sceneTurn(s,s.history.at(-1)),job=activeJob||failed,turn=s.history.length-1;
- const parts=job?'':(r?.lines||[]).map((line,i)=>{
- const c=char(s.ids[line.speaker]);const rowIndex=line.wireIndex??0;
- const f=renderFrame(line.text,s,turn,'assistant',line.speaker,line.depth??0,i,'scene',line.wireIndex??0);
- if(f||line.layout){
-  const rich=f||rxLayout(line.text);
-  return !c?`<div data-message-row="${rowIndex}">${rich}</div>`:`<div data-message-row="${rowIndex}" class="dialogue">${portrait(c)}<div style="min-width:0;flex:1"><b>${esc(c.name)}</b>${rich}</div></div>`
- }
- return !c?`<p data-message-row="${rowIndex}">${esc(line.text)}</p>`:`<div data-message-row="${rowIndex}" class="dialogue">${portrait(c)}<div><b>${esc(c.name)}</b><p>${s.live?esc(line.text):'「'+esc(line.text)+'」'}</p></div></div>`
- }).join('');
- const input=job?scriptDisplay(s,receiveInput(s,job.input).input,'user'):r?.input;
- const inputMarkup=!job&&input&&renderFrame(input,s,turn,'user',-1,r?.wire?.length??1,0,'scene',-1);
- const feedback=failed?`<div class="fail"><b>本轮尚未写入剧情 · 成功 ${failed.done.size} / ${failed.plans.length}</b>${failed.plans.map(p=>{
-   const scope=scriptScope(s,p.key==='joint'?s.ids.map(char):[char(p.key)],job.input);
-   const reply=failed.done.get(p.key)?.text;
-   const safe=reply&&hasRxRules()?regexText(reply,'assistant','receive',{...scope,depth:0}):reply;
-   const view=scriptDisplay(s,safe,'assistant',0,p.name,scope);
-   return `<p>${esc(p.name)}　${esc(view||failed.errs.get(p.key)||(reply?'内容已隐藏':'已停止'))}</p>`
- }).join('')}</div>`:'';
-
- $('scene').innerHTML=`<div class="sceneHead">${circle('home','back','返回大厅')}<div class="chapter"><h3>${esc(w.name)}</h3><p class="muted">${esc(w.place||'初始地点')} · 第 ${Math.max(1,s.history.length)} 幕</p></div><span class="badge">${s.live?lib.api.multi?'多 API':'单 API':'本地试演'}</span>${circle('penNPC','people','随机 NPC')}${circle('frontHub','puzzle','前端与插件')}${circle('preview','code','请求预览')}${circle('log','book','剧情回顾')}${circle('save','save','保存进度')}</div>
- <section class="storyPad"><div class="script appear" aria-live="polite">${input?'<div class="userline">'+esc(s.name)+'　'+(inputMarkup||(!job&&r?.inputLayout?rxLayout(input):esc(input)))+'</div>':''}${activeJob?'<div id="pending"></div>':failed?feedback:parts||(input&&r?.wire?.length===0?'':r?'<p class="hint">本幕内容已被正则脚本隐藏。</p>':'<p>请写下你在这个世界的第一个动作。</p>')}</div>
- ${lib.prefs.choices&&r?.choices?.length?'<div class="choices">'+r.choices.map((x,i)=>btn('choose',x,'',i)).join('')+'</div>':''}
- ${activeJob?btn('stop','停止生成','pill'):failed?`<div class="actionbar">${btn('resetTurn','返回编辑')}${btn('api','调整接口')}${btn('retry','重试失败角色','pill gold')}</div>`:`<div class="compose"><input id="say" placeholder="${s.live&&lib.api.multi&&lib.api.reply==='mention'?'@角色名 指定发言…':'说些什么，或描述你的行动…'}" aria-label="我的行动" autocomplete="off" maxlength="16000"><button class="gold" data-go="send" aria-label="发送行动">${ic('send')}</button></div>`}
- </section>`
- mountFrames($('scene'))
-}
-
-function log(){
- const rounds=sceneTurns(playing);
- let end=0;
- const offsets=rounds.slice().reverse().map(r=>{const point=end;end+=(r.wire?.length??1)+(r.input?1:0);return point}).reverse();
- const summary=rounds.map((r,i)=>{
-  const at=offsets[i],count=r.wire?.length??1;
-  const edit=!failed&&!activeJob&&i===rounds.length-1?btn('histEdit','编辑本幕','link',i,'edit'):'';
+function log(end=playing.history.length){
+ const n=playing.history.length;
+ end=Math.min(n,end);const start=Math.max(0,end-10);
+ const pages=(start?btn('rfLog','更早十轮','link',start,'up'):'')+(end<n?btn('rfLog','后续十轮','link',Math.min(n,end+10),'down'):'');
+ const summary=rfShown(playing,start,end).map(({r,idx:i,offset:at})=>{
+  const count=r.wire?.length??1;
+  const edit=!failed&&!activeJob&&i===n-1?btn('histEdit','编辑本幕','link',i,'edit'):'';
   const user=r.input?renderFrame(r.input,playing,i,'user',-1,at+count,0,'log',-1)||(r.inputLayout?rxLayout(r.input):esc(r.input)):'';
   const lines=r.lines.map((l,j)=>{
    const body=renderFrame(l.text,playing,i,'assistant',l.speaker,l.depth??Math.max(at,at+count-j-1),j,'log',l.wireIndex??Math.min(count-1,j))||(l.layout?rxLayout(l.text):esc(l.text));
@@ -4120,7 +4078,7 @@ function log(){
   const hidden=masked.length?'<details class="notice"><summary>隐藏消息 · 不发送给模型</summary><p style="white-space:pre-wrap">'+esc(masked.map(j=>j==='-1'?src.input:wireRows(playing,src)[j]?.content).join('\n\n'))+'</p></details>':'';
   return `<div class="logblock"><div class="row"><div class="smallhead">第 ${i+1} 幕</div>${edit}</div>${user?'<div class="muted">'+esc(playing.name)+'　'+user+'</div>':''}${lines}${hidden}${original}</div>`
  }).join('');
- modal('剧情回顾','book',`<div class="row"><p class="hint">${playing.live?'已连接模型 · '+esc(chosen().name):'本地剧本试演 · 未联网'}</p>${btn('frontHub','前端与插件','link','','code')}</div>${summary}${playing.history.length>1&&!failed?btn('undo','回到上一幕','pill','','clock'):''}`);
+ modal('聊天记录','book',`<div class="row"><p class="hint">${playing.live?'已连接模型 · '+esc(chosen().name):'本地剧本试演 · 未联网'}</p>${btn('frontHub','前端与插件','link','','code')}</div>${pages}${summary}${pages}${end===n&&playing.history.length>1&&!failed?btn('undo','回到上一幕','pill','','clock'):''}`);
  mountFrames($('dialog'));$('dialog').scrollTop=$('dialog').scrollHeight
 }
 function historyEditAct(go,id){
@@ -7990,7 +7948,8 @@ function frontSceneSlots(s){
  if(!s||activeJob||failed||frontPaused&&frontDialog||lib.frontOff||!frontRunning.size)return;
  const script=$('scene')?.querySelector('.script');if(!script)return;
  const turn=s.history.length-1,rows=frontMessages(s).filter(m=>!m.hidden),visible=rows.filter(m=>m.roundIndex===turn);
- const top=script.querySelector('.userline');
+ const latest=script.querySelector('[data-turn="'+turn+'"]');if(!latest)return;
+ const top=latest.querySelector('.userline');
  for(const runtime of frontHooks(s)){
   const p=runtime.p;
   for(const item of pluginActions(p).filter(x=>x.kind==='htmlFragments')){
@@ -8011,12 +7970,12 @@ function frontSceneSlots(s){
    for(const m of visible){
     if(!matching.includes(m)||position==='first'&&m!==matching[0]||position==='last'&&m!==matching.at(-1))continue;
     const user=m.role==='user';
-    const targets=script.querySelectorAll('[data-message-row="'+m.wireIndex+'"]');
+    const targets=latest.querySelectorAll('[data-message-row="'+m.wireIndex+'"]');
     let target=user?top:targets[start?0:targets.length-1];
     if(user&&!target)continue;
     if(target)insert(target,start?'beforebegin':'afterend',m);
     else if(start&&top)insert(top,'afterend',m);
-    else insert(script,start?'afterbegin':'beforeend',m)
+    else insert(latest,start?'afterbegin':'beforeend',m)
    }
   }
  }
@@ -8063,7 +8022,9 @@ function frontReport(s,plan,cancelled){
 function act(go,id,el){
  if(/^user[A-Z]/.test(go))return personaAct(go,id,el);
  if(/^ed[A-Z]/.test(go))return editorAct(go,id,el);
+ if(['rfLatest','rfOlder','rfNewer'].includes(go))return rfAct(go,id);
  if(activeJob&&go!=='stop')return toast('请先停止本轮生成');
+ if(/^rf[A-Z]/.test(go))return rfAct(go,id);
  if(/^hist[A-Z]/.test(go))return historyEditAct(go,id,el);
  if(/^plug[A-Z]/.test(go))return pluginAct(go,id,el);
  if(/^front[A-Z]/.test(go))return frontAct(go,id,el);
@@ -8112,7 +8073,7 @@ function act(go,id,el){
  case 'start':return penStart();
  case 'skip':return enter();
  case 'choose':return frontSubmit(playing.history.at(-1).choices[Number(id)]);
- case 'send':{const phrase=$('say').value.trim();if(!phrase)return toast('请输入一句话或一个动作');return frontSubmit(phrase)}
+ case 'send':return rfSend();
  case 'stop':return activeJob?.ctrl.abort();
  case 'resetTurn':{const text=failed.input;failed=null;drawScene();$('say').value=text;return}
  case 'retry':return liveStep(failed.input,true);

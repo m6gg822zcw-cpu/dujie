@@ -1,12 +1,12 @@
 import SwiftUI
 import UIKit
 
-struct CastMember: Identifiable {
+struct CastMember: Identifiable, Equatable {
     var id: String
     var name: String
     var avatar: String
 }
-struct HomeData {
+struct HomeData: Equatable {
     var world = "青丘夜渡"
     var blurb = "每逢月圆，青丘城外便会多出一座渡口。"
     var place = "青丘渡口"
@@ -32,6 +32,39 @@ struct HomeData {
         ready = true
     }
 }
+// The source WebPs are shared with the editor. Decode only the lobby's visible
+// set, off the main actor, and retain small thumbnails for the portrait strip.
+private actor HomeArtwork {
+    static let shared = HomeArtwork()
+    private let cache = NSCache<NSString, UIImage>()
+    private init() {
+        cache.totalCostLimit = 10 * 1024 * 1024
+        cache.countLimit = 10
+    }
+    func images(_ keys: [String]) -> [String: UIImage] {
+        var result: [String: UIImage] = [:]
+        for key in keys {
+            guard !Task.isCancelled else { break }
+            guard !key.isEmpty, !key.contains("/"), result[key] == nil else { continue }
+            if let hit = cache.object(forKey:key as NSString) {
+                result[key] = hit
+                continue
+            }
+            guard let url = Bundle.main.url(forResource:key,withExtension:"webp"),
+                  let source = UIImage(contentsOfFile:url.path) else { continue }
+            let image: UIImage
+            if key.hasPrefix("cast") {
+                image = source.preparingThumbnail(of:CGSize(width:168,height:168)) ?? source
+            } else {
+                image = source.preparingForDisplay() ?? source
+            }
+            let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+            cache.setObject(image,forKey:key as NSString,cost:cost)
+            result[key] = image
+        }
+        return result
+    }
+}
 private let ink = Color(red:0.22,green:0.14,blue:0.14)
 private let cinnabar = Color(red:0.62,green:0.13,blue:0.14)
 private let rice = Color(red:1,green:0.977,blue:0.94)
@@ -39,11 +72,11 @@ struct HomeView: View {
     let data: HomeData
     let go: (String,String) -> Void
     @State private var tools = false
-    private func open(_ item: String, _ id: String = "") { go(item,id) }
-    private func art(_ key: String) -> UIImage? {
-        guard !key.isEmpty, !key.contains("/"), let url = Bundle.main.url(forResource:key,withExtension:"webp") else {return nil}
-        return UIImage(contentsOfFile:url.path)
+    @State private var artwork: [String: UIImage] = [:]
+    private var artworkKeys: [String] {
+        data.ready ? [data.cover] + data.cast.prefix(4).map(\.avatar) : []
     }
+    private func open(_ item: String, _ id: String = "") { go(item,id) }
     private func circle(_ icon: String, _ title: String, _ name: String) -> some View {
         Button { open(name) } label: {
             Image(systemName:icon).frame(width:40,height:40).background(.ultraThinMaterial,in:Circle())
@@ -56,7 +89,7 @@ struct HomeView: View {
             let coverH = max(270,h * (tall ? 0.54 : 0.49))
             ZStack(alignment:.top) {
                 rice.ignoresSafeArea()
-                if let image = art(data.cover) {
+                if let image = artwork[data.cover] {
                     let width = max(g.size.width, coverH * image.size.width/image.size.height)
                     Image(uiImage:image).resizable().scaledToFill()
                         .frame(width:width,height:coverH)
@@ -68,7 +101,8 @@ struct HomeView: View {
                 VStack(spacing:0) {
                     HStack(spacing:8) {
                         Image(systemName:"seal").font(.title2).foregroundStyle(cinnabar)
-                        Text("渡界").font(.system(size:25,weight:.semibold,design:.serif)).tracking(4)
+                        Text("软饭馆").font(.system(size:25,weight:.semibold,design:.serif)).tracking(2)
+                            .lineLimit(1).minimumScaleFactor(0.75).layoutPriority(1)
                         Spacer()
                         Button {open("userCards")} label:{
                             Label(data.player,systemImage:"person.crop.circle").lineLimit(1).font(.subheadline).padding(.horizontal,12).frame(height:40).background(.ultraThinMaterial,in:Capsule())
@@ -95,7 +129,7 @@ struct HomeView: View {
                                 Button {open("profile",item.id)} label:{
                                     VStack(spacing:5) {
                                         Group{
-                                            if let image = art(item.avatar) {Image(uiImage:image).resizable().scaledToFill()}
+                                            if let image = artwork[item.avatar] {Image(uiImage:image).resizable().scaledToFill()}
                                             else {ZStack {Color.brown.opacity(0.14);Text(String(item.name.prefix(1))).font(.title2)}}
                                         }.frame(width:tall ? 51:44,height:tall ? 51:44).clipShape(Circle()).overlay(Circle().stroke(rice,lineWidth:2)).shadow(color:ink.opacity(0.15),radius:4,y:2)
                                         Text(item.name).lineLimit(1).font(.caption).minimumScaleFactor(0.7)
@@ -123,7 +157,7 @@ struct HomeView: View {
                             Spacer()
                             Button {open("preview")} label:{Label("请求预览",systemImage:"chevron.left.forwardslash.chevron.right")}
                         }.font(.footnote).foregroundStyle(.secondary)
-                    }.padding(18).background(rice.opacity(0.93),in:RoundedRectangle(cornerRadius:26)).background(.thinMaterial,in:RoundedRectangle(cornerRadius:26))
+                    }.padding(18).background(rice.opacity(0.97),in:RoundedRectangle(cornerRadius:26))
                     .overlay(RoundedRectangle(cornerRadius:26).stroke(.white.opacity(0.8),lineWidth:1)).shadow(color:ink.opacity(0.07),radius:20,y:5)
                     HStack(spacing:0) {
                         tab("square.and.pencil","写世界","penNew")
@@ -138,12 +172,17 @@ struct HomeView: View {
                         if let error = data.error {
                             Text(error).font(.subheadline)
                             Button("重新载入"){open("reload")}.foregroundStyle(cinnabar)
-                        } else { ProgressView("载入渡界…") }
+                        } else { ProgressView("载入软饭馆…") }
                     }.padding(26).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
             }
         }
         .foregroundStyle(ink).buttonStyle(.plain).preferredColorScheme(.light)
+        .task(id:artworkKeys) {
+            let loaded = await HomeArtwork.shared.images(artworkKeys)
+            guard !Task.isCancelled else { return }
+            artwork = loaded
+        }
         .sheet(isPresented:$tools) {
             NavigationStack {
                 List {
@@ -166,7 +205,7 @@ struct HomeView: View {
                         action("向量检索","square.stack.3d.up","vector")
                         action("偏好设置","gearshape","settings")
                     }
-                }.navigationTitle("渡界工具").navigationBarTitleDisplayMode(.inline)
+                }.navigationTitle("软饭馆工具").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement:.confirmationAction){Button("完成"){tools=false}} }
             }.presentationDetents([.large]).presentationDragIndicator(.visible).tint(cinnabar)
         }

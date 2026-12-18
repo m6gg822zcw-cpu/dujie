@@ -10,7 +10,6 @@ def patch(app):
         ("if(!chosen().items.some(i=>i.identifier==='chatHistory'","if(!djCatChosen(s).items.some(i=>i.identifier==='chatHistory'"),
         ("configured(lib.api,s.ids);","configured(djCatAPI(s),s.ids);"),
         ("p.index!==(lib.api.multi?","p.index!==(djCatAPI(s).multi?"),
-        ("const s=playing,w=world(s.wid),r=sceneTurn","const s=playing,w=djCatWorld(s),r=sceneTurn"),
         ("$('sky').style.backgroundImage=art(world(playing.wid));","djCatBackground(playing);"),
         ("esc(world(s.wid).name)}</h3>","esc(djCatWorld(s).name)}</h3>"),
         ("lib.auto={...data,id:'auto'};if(hand)", "lib.auto={...data,id:'auto'};if(playing.chatManaged){const ix=lib.slots.findIndex(t=>t.chatManaged&&t.uuid===playing.uuid);if(ix>=0)lib.slots[ix]={...data,id:lib.slots[ix].id}}if(hand)"),
