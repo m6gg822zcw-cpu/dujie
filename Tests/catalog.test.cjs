@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm');
 const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
-const target=path.resolve(__dirname,'../../all.cjs');
+const target=path.resolve(__dirname,'../Web/core.js');
 let full=fs.existsSync(target)?fs.readFileSync(target,'utf8'):'';
 if(full&&!full.includes('function djCatalog(')){
  full=cp.execFileSync('python3',['-B','-c','from catalog_patches import patch;import sys;print(patch(sys.stdin.read()))'],{cwd:__dirname,input:full,encoding:'utf8',maxBuffer:4000000});

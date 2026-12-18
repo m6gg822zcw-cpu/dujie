@@ -1,8 +1,9 @@
 
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),cp=require('node:child_process');
-const source=fs.readFileSync('ios4/Web/theme.js','utf8');
-const z=fs.readFileSync('tpg32.js','utf8')
+const source=fs.readFileSync(__dirname+'/../Web/theme.js','utf8');
+const core=fs.readFileSync(__dirname+'/../Web/core.js','utf8');
+const z=core.slice(core.indexOf('// TPG reader.'),core.indexOf('\n\n(()=>{',core.indexOf('// TPG reader.')))
  .replace('async function unpack(data){','async function unpack(data,all=false){')
  .replace('const entries=directory(data),','const entries=directory(data,all),')
  .replace('zipJSON,zipStore})','zipJSON,zipStore,unpack})');
@@ -17,7 +18,7 @@ function make(native=false){
   if(path==='file.list')return Object.keys(db);
   if(path==='file.save'){db[name]=value;return 'files/chat/'+name}
  }};
- if(native)vm.runInNewContext(fs.readFileSync('ios4/Web/files.js','utf8'),env);
+ if(native)vm.runInNewContext(fs.readFileSync(__dirname+'/../Web/files.js','utf8'),env);
  vm.runInNewContext(z+'\n'+source+'\nthis.h={djThemeUnpack,djThemePack,djThemeRPC,djThemeCurrent,djThemeURL,djThemeHTML,djThemeCSSColor,setupDJTheme}',env);
  const rpc=(op,...args)=>env.h.djThemeRPC(c,'theme.'+op,args);
  return {...env.h,rpc,db,messages,lib,zip:env.DJTpg.zipStore,block:()=>{allow=false}}

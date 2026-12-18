@@ -1,0 +1,157 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm');
+const source=require('node:fs').readFileSync(__dirname+'/../build/combined.js','utf8');
+const start=source.lastIndexOf('djInstall();Promise.all([djRestore(),window.DJEjs');
+assert.ok(start>0);
+const probe=new vm.Script(source.slice(0,start)+`
+ window.hooks={setPermit(f){frontConfirm=f},setupTavoSDK,djGenerate,djInstall,djNetEvent,djFetch,frontPool,frontRunning,frontReceive,frontTransform,frontHasBlock,frontSections,frontDoc,frontRPC, get last(){return lastPlans},act,quill,world,chosen,liveStep,planRequests,personaInit,
+ get lib(){return lib}, get playing(){return playing}, get doc(){return manuscript},get cast(){return casting},
+ setKeys(keys){secrets=keys}};
+})();`,{filename:'dujie-ios.cjs'});
+const noop=()=>{},decode=s=>String(s??'').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&amp;','&');
+function dom(){
+ const base=new Map(),panel=new Map();
+ function elem(id){
+  const attrs={},n={id,value:'',hidden:['overlay','scene','loading','page'].includes(id),textContent:'',style:{setProperty:noop},classList:{add:noop,remove:noop,toggle:noop,contains:()=>false},dataset:{},parentElement:{},
+   focus:noop,append:noop,remove:noop,scrollIntoView:noop,click:noop,querySelector:()=>elem(''),querySelectorAll:()=>[],addEventListener:noop,
+   getAttribute:k=>attrs[k],setAttribute:(k,v)=>attrs[k]=v,replaceChildren(){this.innerHTML=''}};
+  let markup='';
+  Object.defineProperty(n,'innerHTML',{get:()=>markup,set:t=>{
+   markup=t;if(id!=='dialog')return;
+   panel.clear();
+   // Match real modal lifetimes. Inputs disappear when the review replaces the edit form.
+   for(const match of t.matchAll(/<([a-z0-9]+)\b([^>]*?\bid="([^"]+)"[^>]*)>/gi)){
+    const [,tag,props,k]=match,field=elem(k);panel.set(k,field);
+    const text=t.slice(match.index+match[0].length).split('</'+tag+'>')[0];
+    for(const pair of props.matchAll(/([\w-]+)="([^"]*)"/g))field.setAttribute(pair[1],decode(pair[2]));
+    field.value=field.getAttribute('value')||'';
+    if(tag==='textarea')field.value=decode(text);
+    if(tag==='select'){
+     const opts=[...text.matchAll(/<option value="([^"]*)"([^>]*)>/g)];
+     field.value=(opts.find(r=>r[2].includes('selected'))||opts[0])?.[1]||''
+    }
+    if(k==='dlgTitle')field.textContent=text.replace(/<[^>]*>/g,'');
+   }
+  }});
+  return n;
+ }
+ function node(id){
+  if(/^(pen|npc|dlgTitle)/.test(id)&&id!=='npcBadge')return panel.get(id)||null;
+  if(!base.has(id))base.set(id,elem(id));return base.get(id)
+ }
+ return {node,document:{body:elem('body'),getElementById:node,createElement:elem,querySelector:()=>elem(''),querySelectorAll:()=>[],addEventListener:noop}};
+}
+const reply=t=>Response.json({choices:[{index:0,message:{role:'assistant',content:t},finish_reason:'stop'}]});
+const hero={name:'冯渡',title:'灯船管事',desc:'珍藏一方朽印',personality:'慎言',opening:'请留下船票。'};
+const seed='雨落盐田，浮岛北移。';
+const manuscript='海岬每夜向北挪动一寸。';
+function setup(handler=()=>reply(manuscript)){
+ const {node,document}=dom(),calls=[],saved=[];
+ const env={document,Response,Request,ReadableStream,Headers,DOMException,TextDecoder,TextEncoder,URL,AbortController,Blob,atob,btoa,crypto:global.crypto,clearTimeout,setTimeout:(f,ms,...a)=>setTimeout(f,ms,...a).unref(),
+  localStorage:{setItem:(k,v)=>saved.push(v)},
+  fetch:async(url,opts)=>{const call={url,req:JSON.parse(opts.body),auth:opts.headers.Authorization,signal:opts.signal};calls.push(call);return handler(call,calls.length)}};
+ env.window=env;probe.runInNewContext(env,{timeout:3000});
+ const h=env.hooks;h.personaInit();
+ Object.assign(h.lib.api,{live:true,stream:false,profiles:[0,1,2].map(i=>({name:'接口'+i,url:'https://channel'+i+'.example.test/v1',model:'mock'+i}))});
+ h.setKeys([0,1,2].map(i=>'PRIVATE_STUB_'+i));
+ const go=(action,id='')=>h.act(action,id,node(id));
+ function write(){
+  go('penNew');node('penTitle').value='北盐';node('penSeed').value=seed;
+  node('penSource').value='2';node('penAuto').setAttribute('aria-pressed','true');
+  node('penNotes').value='不提龙族';
+ }
+ return {node,calls,go,h,saved,write};
+}
+
+function pin(h,dispatch) {
+ const p={id:'org.dj.test',enabled:true,permissions:['message','input','generate','variable']};
+ h.lib.plugins=[p];
+ const c={id:'live',p,s:h.playing,runtime:true,kind:'plugin',frame:{isConnected:true,remove:noop},calls:0,grants:new Set(),waits:{},run:true,ready:true};
+ const requests=[];
+ let port=c.port={postMessage(e){requests.push(e);if(e.handle){
+  const v=dispatch(e);h.frontReceive(c,port,{data:JSON.stringify({handle:e.handle,value:v})})
+ }},close(){}};
+ h.frontRunning.set(p.id,c);h.frontPool.set(c.id,c);
+ return {requests,c,p}
+}
+test('live assembled lifecycle: actual request and saved dialogue remain distinct, cleanup on exit',async()=>{
+ const {go,h,calls,node}=setup(()=>reply('初始回答'));await go('start');go('skip');
+ const {requests,c}=pin(h,e=>{
+  switch(e.event){
+   case 'input:beforeSend':return {text:'已检查'+e.data.text};
+   case 'generation:prepare':return {text:'只给模型看',contexts:[{text:'额外资料',role:'system',position:{type:'atDepth',depth:1}}]};
+   case 'generation:success':return {text:'最终回答'};
+  }
+ });
+ node('say').value='有人吗';await go('send');
+ assert.equal(calls.length,1);assert.deepEqual(JSON.parse(JSON.stringify(h.last[0].body)),calls[0].req);
+ assert.ok(calls[0].req.messages.some(m=>m.content==='额外资料'));
+ assert.ok(calls[0].req.messages.some(m=>m.content==='只给模型看'));
+ const r=h.playing.history.at(-1);
+ assert.equal(r.input,'已检查有人吗');assert.equal(r.wire[0].content,'最终回答');
+ assert(!JSON.stringify(requests).includes('PRIVATE_STUB_'));assert(!JSON.stringify(requests).includes('example.test'));
+ assert.ok(requests.some(e=>e.event==='message'&&e.data.message.content==='最终回答'));
+ go('home');assert(c.dead);assert.equal(h.frontRunning.size,0);assert.equal(h.frontPool.size,0)
+});
+test('input cancel stops transport and history without altering draft',async()=>{
+ const {go,h,calls,node}=setup();await go('start');go('skip');
+ pin(h,e=>({text:e.data.text,cancelled:true,reason:'先检查'}));
+ const n=h.playing.history.length;node('say').value='原文';await go('send');
+ assert.equal(calls.length,0);assert.equal(h.playing.history.length,n);assert.equal(node('say').value,'原文')
+});
+test('block parser, generated srcdoc and scoped bridge lack host credentials',async()=>{
+ const {go,h,calls}=setup();await go('start');go('skip');
+ const pre='正文\n\x60\x60\x60html\n<button>试试</button>\n\x60\x60\x60\n\x60\x60\x60css\nbutton{color:red}\n\x60\x60\x60\n\x60\x60\x60js\nvoid 0\n\x60\x60\x60\n尾声';
+ assert(h.frontHasBlock(pre));assert(!h.frontHasBlock('<心情>疑惑</心情>'));
+ const src=h.frontSections(pre);assert.match(src,/<style>button/);assert.match(src,/<script>void/);assert.match(src,/尾声/);
+ const {c,p}=pin(h,()=>({}));c.ticket='onlythis';c.src=src;
+ const out=h.frontDoc(c);assert(!out.includes('PRIVATE_STUB_'));assert(!out.includes('example.test'));assert.match(out,/connect-src 'none'/);
+ const script=out.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/)[1];new vm.Script(script);
+ c.run=false;assert.match(h.frontDoc(c),/script-src 'nonce-/);c.run=true;
+ h.setPermit(async(x,t,d)=>{throw Error(t)});await assert.rejects(h.frontRPC(c,'character.all',[]),/未声明此权限/);
+ await assert.rejects(h.frontRPC(c,'variable.set',['__proto__.abc','a','plugin']),/无效/);
+ await h.frontRPC(c,'variable.set',['one.two','v','plugin']);assert.equal(await h.frontRPC(c,'variable.get',['one.two','plugin']),'v');
+ await h.frontRPC(c,'plugin.storage.set',['k',true]);assert.equal(await h.frontRPC(c,'plugin.storage.get',['k']),true);
+ p.enabled=false;await assert.rejects(h.frontRPC(c,'plugin.storage.get',['k']),/已关闭/);
+ assert.equal(calls.length,0)
+})
+
+test('assembled SDK stays standalone when serialized into an opaque frame',async()=>{
+ const {h}=setup();
+ const window={},fn=vm.runInNewContext('('+h.setupTavoSDK.toString()+')',{window,console,document:{},requestAnimationFrame(){return 1},addEventListener(){}});
+ const calls=[];
+ const sdk=fn({kind:'plugin',runtime:true,plugin:{id:'org.test',name:'Lab',locale:{hello:'hi'}}},async (path,args)=>{calls.push({path,args});return null},()=>{});
+ assert.equal(sdk,window.tavo);
+ for(const path of ['mcp.get','tool.isAvailable','ui.getInsets','plugin.registerFileProcessor','tts.play','image.generate','decision.evaluate','text.generate','file.export','message.variant.create','chat.current','memory.append','embedding.generate','vector.collection','theme.assets.export'])assert.equal(typeof path.split('.').reduce((o,k)=>o[k],sdk),'function',path);
+ await sdk.text.generate('test');assert.equal(calls.at(-1).path,'generate');
+ await sdk.file.load('a',{scope:'tmp',encoding:'base64'});assert.equal(calls.at(-1).args[1].encoding,'base64')
+});
+test('plugin trusted generation respects explicit context and settings',async()=>{
+ const {h,calls,go}=setup(()=>reply('ok'));await go('start');go('skip');const {c}=pin(h,()=>({}));
+ const seen=[];h.setPermit(async(x,title,detail)=>{seen.push(detail);return true});
+ const out=await h.djGenerate(c,['抽选一件事',{settings:{temperature:0.3,topP:0.7}}]);
+ assert.equal(out,'ok');assert.equal(calls[0].req.messages.length,1);assert.equal(calls[0].req.top_p,0.7);
+ await h.djGenerate(c,['返回渡口',{context:true}]);assert.ok(calls[1].req.messages.length>1);
+ assert.equal(seen.length,2);assert(!seen.join('').includes('PRIVATE_STUB'));
+ assert.equal(h.playing.history.length,1)
+});
+test('iOS requests preserve multibyte streaming and cancellation, secrets stay out of persisted data',async()=>{
+ const src=require('node:fs').readFileSync(__dirname+'/../build/combined.js','utf8');
+ const end=src.lastIndexOf('djInstall();Promise.all([djRestore()');
+ const {document}=dom(),requests=[];
+ const env={document,TextDecoder,TextEncoder,URL,AbortController,Blob,atob,btoa,crypto:global.crypto,clearTimeout,setTimeout,Response,Request,ReadableStream,Headers,DOMException,
+ location:{href:'file:///Web/index.html'},webkit:{messageHandlers:{dujie:{postMessage:async p=>{requests.push(p);return true}}}}};
+ env.window=env;
+ vm.runInNewContext(src.slice(0,end)+'window.T={djFetch,djNetEvent,djSaveNow};djCanSave=true;secrets=["DO_NOT_PERSIST"];})();',env);
+ const {djFetch,djNetEvent,djSaveNow}=env.T;
+ const result=djFetch('https://example.test/v1',{method:'POST',headers:{Authorization:'Bearer PRIVATE'},body:'{}'});
+ const id=requests[0].args.id;
+ djNetEvent({id,kind:'headers',status:200,headers:{'Content-Type':'text/event-stream'}});
+ const buf=Buffer.from('开始 🌙 夜航\n');
+ for(let i=0;i<buf.length;i+=2)djNetEvent({id,kind:'data',data:buf.subarray(i,i+2).toString('base64')});
+ djNetEvent({id,kind:'done'});assert.equal(await (await result).text(),buf.toString());
+ const ctrl=new AbortController();const res=djFetch('https://example.test/v1',{signal:ctrl.signal});ctrl.abort();
+ await assert.rejects(res,/请求取消/);assert.equal(requests.at(-1).kind,'cancel');
+ djSaveNow();assert.equal(requests.at(-1).kind,'save');assert(!JSON.stringify(requests.at(-1)).includes('DO_NOT_PERSIST'));
+})
+
