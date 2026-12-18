@@ -1,0 +1,38 @@
+name: Device build on Intel Mac
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/device-check.yml']
+permissions:
+  contents: read
+jobs:
+  release:
+    name: Cross-compile arm64 & exercise WebKit
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build device IPA
+        run: bash build-ios.sh
+      - name: Run integration tests
+        run: node --test Tests/*.test.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RuanFanGuan-iOS-unsigned
+          path: build/RuanFanGuan-4.1.0-unsigned.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Check and capture the chat screen
+        run: |
+          swiftc -parse-as-library -swift-version 5 Tests/ChatPreview.swift -o build/preview
+          build/preview build/Payload/Dujie.app/Web/index.html build/chat.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RuanFanGuan-Chat
+          path: build/chat.png
+          if-no-files-found: error
+          retention-days: 14
