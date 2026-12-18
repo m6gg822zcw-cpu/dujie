@@ -213,7 +213,7 @@ async function djMCP(c,op,args,signal){
  await frontConfirm(c,(signal?'允许调用并将结果发回聊天模型 · ':'连接 MCP · ')+method+'？',s.url+'\n'+JSON.stringify(params,null,2),{op:'mcp',url:s.url,method,tool:params.name,resource:params.uri,relay:!!signal});
  if(signal?.aborted||config!==lib.services?.mcp)throw Error('操作已取消');
  if(!s.ready){
-  const result=await djMcpRequest(s,'initialize',{protocolVersion:s.protocol,capabilities:{},clientInfo:{name:'RuanFanGuan',version:'1.0'}},false,signal);
+  const result=await djMcpRequest(s,'initialize',{protocolVersion:s.protocol,capabilities:{},clientInfo:{name:'RuanFanGuan',version:'1.0.1'}},false,signal);
   s.info=result.serverInfo;s.instructions=result.instructions;s.protocol=result.protocolVersion||s.protocol;s.ready=true;
   await djMcpRequest(s,'notifications/initialized',{},true,signal)
  }

@@ -12,12 +12,52 @@ function setupDJFiles(sdk,rpc,boot){
   return 'files/'+scope+'/'+name
  }
  const f=sdk.file;
- for(const key of ['import','save','load','delete','list','exists','export']){
+ for(const key of ['import','delete','list','exists','export']){
   f[key]=async(...args)=>{
    const answer=await rpc('file.'+key,args);
    if(key!=='export'&&key!=='delete')return answer
   }
  }
+ // Each read still visits the host, including permission checks. Only a matching
+ // version lets this frame reuse bytes. Keep original writes separate: decoding
+ // a file can strip a UTF-8 BOM or replace malformed input.
+ const recent=new Map(),textLimit=2*1024*1024;
+ let units=0;
+ function remember(key,token,text){
+  const prior=recent.get(key);
+  if(prior){units-=prior.text.length;recent.delete(key)}
+  if(!token||typeof text!=='string'||text.length>textLimit)return;
+  recent.set(key,{token,text});units+=text.length;
+  while(units>textLimit||recent.size>8){
+   const first=recent.keys().next().value;
+   units-=recent.get(first).text.length;recent.delete(first)
+  }
+ }
+ f.load=async(name,option)=>{
+  const encoding=option?.encoding??'utf8';
+  if(encoding!=='utf8')return rpc('file.load',[name,option]);
+  const key='r'+normalize(name,typeof option==='string'?option:option?.scope);
+  const last=recent.get(key);
+  const result=await rpc('file.load',[name,option,{rfText:1,token:last?.token}]);
+  if(!result?.rfText){remember(key);return result}
+  const text=last&&result.token===last.token?last.text:result.text;
+  remember(key,result.token,text);
+  return text
+ };
+ f.save=async(name,text,option)=>{
+  const encoding=option?.encoding;
+  if(typeof text!=='string'||text.length<1024||text.length>textLimit||
+     (encoding!=null?encoding!=='utf8':/^(?:data:|https?:\/\/)/i.test(text)))
+   return rpc('file.save',[name,text,option]);
+  const key='w'+normalize(name,typeof option==='string'?option:option?.scope);
+  const last=recent.get(key);
+  let result;
+  if(last&&last.text===text)result=await rpc('file.save',[name,null,option,{rfText:1,token:last.token}]);
+  if(!result||result.retry)result=await rpc('file.save',[name,text,option,{rfText:1}]);
+  if(!result?.rfText)return result;
+  remember(key,result.token,text);
+  return result.path
+ };
  f.url=normalize;
  for(const key of ['ask','alert','confirm','prompt','select','export','preview']){
   sdk.utils[key]=async(...args)=>{
@@ -106,6 +146,28 @@ function djFileOptions(option,keys){
  return opts
 }
 const djFileTmpTimes=Object.create(null);
+// Version tokens live in this process only. Check exact backing strings as
+// well, since legacy imports can replace a file without touching its timestamp.
+const djFileTextCache=new Map(),djFileTextBudget=6*1024*1024;
+let djFileTextUnits=0,djFileTextSerial=0;
+function djFileTextDrop(key){
+ const entry=djFileTextCache.get(key);
+ if(entry){djFileTextUnits-=entry.size;djFileTextCache.delete(key)}
+}
+function djFileTextEntry(db,name,decode){
+ const key=JSON.stringify([db.key,name]),raw=db.files[name];
+ let entry=djFileTextCache.get(key);
+ if(entry&&entry.raw!==raw){djFileTextDrop(key);entry=null}
+ if(!entry)entry={raw,token:typeof frontNonce==='function'?frontNonce():String(++djFileTextSerial)};
+ if(decode&&entry.text===undefined)entry.text=new TextDecoder().decode(djFileUnpack(name,raw).bytes);
+ djFileTextDrop(key);
+ entry.size=raw.length+(entry.text?.length||0);
+ if(entry.size>djFileTextBudget){entry.token=null;return entry}
+ djFileTextCache.set(key,entry);djFileTextUnits+=entry.size;
+ while(djFileTextUnits>djFileTextBudget||djFileTextCache.size>24)
+  djFileTextDrop(djFileTextCache.keys().next().value);
+ return entry
+}
 async function djFileBox(c,scope){
  if(!['chat','global','tmp'].includes(scope))throw Error('文件作用域无效');
  if(!c.p&&c.s)await frontRequire(c,'file','读写前端本地文件');
@@ -116,17 +178,25 @@ async function djFileBox(c,scope){
  const files=all[key]??={},dates=meta[key]??={};
  function commit(changes){
   frontGuard(c);
-  const prevFiles=all[key],prevDates=meta[key],next={...prevFiles},stamps={...prevDates};
+  const prevFiles=all[key],prevDates=meta[key],stamps={...prevDates};
+  let next=prevFiles;
+  const invalid=[];
   for(const [name,raw] of changes){
    djFileName(name);
-   if(raw===null){delete next[name];delete stamps[name]}
-   else{next[name]=raw;stamps[name]=new Date().toISOString()}
+   if(raw===null||prevFiles[name]!==raw){
+    if(next===prevFiles)next={...prevFiles};
+    if(raw===null)delete next[name];else next[name]=raw;
+    invalid.push(JSON.stringify([key,name]))
+   }
+   if(raw===null)delete stamps[name];else stamps[name]=new Date().toISOString()
   }
   all[key]=next;meta[key]=stamps;
   try{if(!tmp&&persist()===false)throw Error('本机存储空间不足')}
   catch(e){all[key]=prevFiles;meta[key]=prevDates;throw e}
+  for(const k of invalid)djFileTextDrop(k);
+  return next
  }
- return {files,dates,commit}
+ return {key,files,dates,commit}
 }
 function djFileChoice(c,{name,scope,path},required){
  return djFileBox(c,scope).then(({files})=>{
@@ -317,9 +387,18 @@ async function djFilesRPC(c,path,args=[]){
  }
  if(path==='file.save'){
   const opts=djFileOptions(third,['scope','encoding']),v=djFilePath(key,opts.scope);
+  const hint=args[3]?.rfText===1&&(opts.encoding==null||opts.encoding==='utf8')?args[3]:null;
+  if(hint&&second===null&&typeof hint.token==='string'){
+   const db=await djFileBox(c,v.scope),entry=djFileTextCache.get(JSON.stringify([db.key,v.name]));
+   if(!entry||entry.token!==hint.token||!Object.hasOwn(db.files,v.name)||entry.raw!==db.files[v.name])return {retry:true};
+   db.commit([[v.name,entry.raw]]);
+   return {rfText:1,token:entry.token,path:v.path}
+  }
   const file=opts.encoding==null&&typeof second==='string'&&/^https?:\/\//i.test(second)?await djFileRemote(c,second):djFileUnpack(v.name,second,opts.encoding);
   const db=await djFileBox(c,v.scope);
-  db.commit([[v.name,djFileData(file.bytes,file.mime)]]);return v.path
+  const files=db.commit([[v.name,djFileData(file.bytes,file.mime)]]);
+  if(hint)return {rfText:1,token:djFileTextEntry({key:db.key,files},v.name,false).token,path:v.path};
+  return v.path
  }
  if(['file.load','file.exists','file.delete'].includes(path)){
   const opts=djFileOptions(second,path==='file.load'?['scope','encoding']:['scope']);
@@ -329,9 +408,15 @@ async function djFilesRPC(c,path,args=[]){
    if(path==='file.exists')return has;
    if(has)db.commit([[v.name,null]]);return
   }
+  if((opts.encoding??'utf8')==='utf8'){
+   const db=await djFileBox(c,v.scope);
+   if(!Object.hasOwn(db.files,v.name))return null;
+   const entry=djFileTextEntry(db,v.name,true);
+   if(third?.rfText!==1||!entry.token)return entry.text;
+   return entry.token===third.token?{rfText:1,token:entry.token}:{rfText:1,token:entry.token,text:entry.text}
+  }
   const file=await djFileChoice(c,v,false);if(!file)return null;
   switch(opts.encoding??'utf8'){
-   case 'utf8':return new TextDecoder().decode(file.bytes);
    case 'base64':return djFileB64(file.bytes);
    case 'dataUrl':return djFileData(file.bytes,file.mime);
    default:throw Error('读取编码无效')

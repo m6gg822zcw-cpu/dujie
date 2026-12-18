@@ -85,3 +85,38 @@ body.play #scene{--rf-gold:#f3d8a5;--rf-light:#fff5df;color:var(--rf-light);anim
 .frontPermit .actionbar .pill{flex:auto;padding:9px 11px}
 @media(max-width:365px){.rf-avatar{width:36px;height:36px}.rf-line{gap:9px}.rf-content{max-width:calc(100% - 72px)}.rf-compose{gap:6px;padding-inline:10px}#scene .rf-head{padding-inline:9px;gap:4px}.rf-icon{width:32px;height:32px}#rfName{font-size:18px}#rfPlace{font-size:11px}.rf-choice{font-size:13px!important}}
 @media(max-height:465px){#scene .rf-head{min-height:43px;padding-block:5px}#rfPlace,#rfChoices{display:none}.rf-compose{padding-block:5px}}
+
+/* Standalone fixed plugin UI stays within the same frame for its lifetime. */
+#scene{isolation:isolate}
+#scene .front-inline{margin:0;padding:0;border:0;line-height:0;min-height:0}
+.front-plugin[data-rf-surface]{margin:0;line-height:0;min-height:0}
+.front-plugin[data-rf-surface]>.front-mount{margin:0;padding:0}
+.front-plugin[data-rf-surface] iframe{max-height:none;border-radius:0}
+.front-plugin:is([data-rf-surface="pending"],[data-rf-surface="empty"]){height:0!important;overflow:hidden;pointer-events:none;opacity:0}
+.front-plugin:is([data-rf-surface="pending"],[data-rf-surface="empty"]) .front-mount{position:absolute;inset:0;height:1px;overflow:hidden}
+.front-plugin[data-rf-surface="empty"] iframe{height:1px}
+.front-plugin[data-rf-surface="pending"] iframe{height:100dvh}
+#scene .front-plugin[data-rf-surface="inline"]{margin:8px 0}
+#scene .front-plugin[data-rf-surface="inline"] iframe{max-height:min(84dvh,1400px);border-radius:11px}
+#scene .front-plugin:is([data-rf-surface="float"],[data-rf-surface="panel"]){
+ position:fixed;z-index:7;inset:var(--rf-top,0) 0 auto 0;height:var(--rf-height,100%);width:100%;margin:0;pointer-events:none
+}
+#scene .front-plugin[data-rf-surface="panel"]{z-index:12;background:#0516279e}
+#scene .front-plugin:is([data-rf-surface="float"],[data-rf-surface="panel"]) .front-mount{height:100%;pointer-events:none}
+#scene .front-plugin:is([data-rf-surface="float"],[data-rf-surface="panel"]) iframe{height:100%;width:100%;max-height:none;pointer-events:auto}
+#overlay:has(.front-plugin[data-rf-surface="panel"]){padding:0;animation:none;backdrop-filter:none}
+#dialog:has(.front-plugin[data-rf-surface="panel"]){transform:none;animation:none;max-height:none;overflow:visible;padding:0;border:none;background:none;box-shadow:none}
+#dialog:has(.front-plugin[data-rf-surface="panel"]) :is(.front-actions,.front-draft){visibility:hidden}
+#dialog .front-plugin[data-rf-surface="panel"]{position:fixed;inset:0;z-index:50;width:100%;height:100dvh;background:#17202e80}
+#dialog .front-plugin[data-rf-surface="panel"] :is(.front-mount,iframe){height:100%;max-height:none}
+#dialog .front-plugin[data-rf-surface="float"] iframe{height:min(450px,54dvh)}
+#rfActions .plug-quick{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin:6px 0 0;padding:0}
+#rfActions .plug-quick>b{display:none}
+#rfActions .plug-links{margin:0;padding:0;justify-content:flex-end}
+#rfActions .plug-run{min-height:34px;font-size:13px;padding:5px 11px;line-height:1.4}
+#rfActions .plug-run img{height:17px;width:17px}
+#rfActions:not(:empty){padding-right:64px}
+body.play .specks{animation:none}
+#overlay,.frontPermit::backdrop{-webkit-backdrop-filter:none;backdrop-filter:none}
+@media(prefers-reduced-motion:reduce){#scene *,#overlay,#dialog,.backdrop,#app *{animation-duration:0s!important;transition-duration:0s!important}}
+

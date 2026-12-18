@@ -4,7 +4,7 @@ def info():
     types=[{'UTTypeIdentifier':'app.dujie.'+x,'UTTypeDescription':'软饭馆 '+x.upper(),'UTTypeConformsTo':['public.data'],'UTTypeTagSpecification':{'public.filename-extension':[x]}} for x in ext]
     icons=['Icon120.png','Icon180.png','Icon152.png','Icon167.png']
     return dict(CFBundleDisplayName='软饭馆',CFBundleName='软饭馆',CFBundleIdentifier='app.dujie.qingqiu',
-        CFBundleVersion='411', CFBundleShortVersionString='1.0', CFBundleExecutable='Dujie',CFBundleDevelopmentRegion='zh_CN',
+        CFBundleVersion='412', CFBundleShortVersionString='1.0.1', CFBundleExecutable='Dujie',CFBundleDevelopmentRegion='zh_CN',
         CFBundleInfoDictionaryVersion='6.0',CFBundlePackageType='APPL',CFBundleSupportedPlatforms=['iPhoneOS'],
         LSRequiresIPhoneOS=True,MinimumOSVersion='17.0',UIDeviceFamily=[1,2],
         UIRequiredDeviceCapabilities=['arm64'],UILaunchScreen={},UIUserInterfaceStyle='Light',

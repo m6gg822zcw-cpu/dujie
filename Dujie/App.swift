@@ -59,6 +59,10 @@ private enum Vault {
     private lazy var synth = AVSpeechSynthesizer()
     private lazy var documents = DocumentHub(owner:self)
     private let ioQueue = DispatchQueue(label:"dujie.save")
+    private let vaultQueue = DispatchQueue(label:"dujie.vault", qos: .userInitiated)
+    private let exportQueue = DispatchQueue(label:"dujie.export", qos: .userInitiated)
+    private lazy var snapshots = SnapshotStore(dataURL)
+    private var sleeping: UIBackgroundTaskIdentifier = .invalid
     private lazy var network = NativeNetwork { [weak self] payload in self?.queuePacket(payload) }
     private var packets: [[String:Any]] = []
     private var packetFlushScheduled = false
@@ -161,7 +165,20 @@ private enum Vault {
     }
     func saveBeforeSleep() {
         guard ready else {return}
-        event("sleep",[:])
+        finishSleep()
+        sleeping = UIApplication.shared.beginBackgroundTask(withName:"保存当前旅程") { [weak self] in
+            self?.finishSleep()
+        }
+        let task = sleeping
+        web.callAsyncJavaScript("return await window.dujieReceive('sleep',{});",arguments:[:],in:nil,in:.page) { [weak self] _ in
+            if self?.sleeping == task { self?.finishSleep() }
+        }
+    }
+    private func finishSleep() {
+        guard sleeping != .invalid else { return }
+        let task = sleeping
+        sleeping = .invalid
+        UIApplication.shared.endBackgroundTask(task)
     }
     private func fail(_ reason:String) {
         deadline?.cancel()
@@ -239,33 +256,41 @@ private enum Vault {
                     }
                 }
             case "export":
-                guard let raw = p["data"] as? String, let bytes = Data(base64Encoded:raw) else {replyHandler(nil,"无效的文件");return}
-                documents.export(name:p["name"] as? String ?? "软饭馆导出",data:bytes,share:p["share"] as? Bool == true){r in
-                    switch r {case .success(let ok):replyHandler(ok,nil);case .failure(let e):replyHandler(nil,e.localizedDescription)}
+                let hub = documents
+                exportQueue.async {
+                    let bytes = (p["data"] as? String).flatMap { Data(base64Encoded:$0) }
+                    DispatchQueue.main.async {
+                        guard let bytes else {replyHandler(nil,"无效的文件");return}
+                        hub.export(name:p["name"] as? String ?? "软饭馆导出",data:bytes,share:p["share"] as? Bool == true){r in
+                            switch r {case .success(let ok):replyHandler(ok,nil);case .failure(let e):replyHandler(nil,e.localizedDescription)}
+                        }
+                    }
                 }
             case "request":try network.start(p);replyHandler(true,nil)
             case "cancel":network.cancel(p["id"] as? String ?? "");replyHandler(true,nil)
-            case "load":
-                let file = dataURL
-                ioQueue.async {
-                    let text = (try? String(contentsOf:file,encoding:.utf8)) ?? ""
-                    DispatchQueue.main.async {replyHandler(text,nil)}
-                }
-            case "save":
-                guard !value.isEmpty else {replyHandler(nil,"空存档");return}
-                let file = dataURL
+            case "load", "save":
+                let store = snapshots
                 ioQueue.async {
                     do {
-                        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-                        try Data(value.utf8).write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
-                        DispatchQueue.main.async {replyHandler(true,nil)}
+                        let result: Any
+                        if kind == "load" {result = try store.load()}
+                        else {try store.save(p);result = true}
+                        DispatchQueue.main.async {replyHandler(result,nil)}
                     } catch {
                         let detail = error.localizedDescription
                         DispatchQueue.main.async {replyHandler(nil,detail)}
                     }
                 }
-            case "vaultRead":replyHandler(Vault.read(),nil)
-            case "vaultWrite":replyHandler(Vault.set(value),nil)
+            case "vaultRead":
+                vaultQueue.async {
+                    let result = Vault.read()
+                    DispatchQueue.main.async {replyHandler(result,nil)}
+                }
+            case "vaultWrite":
+                vaultQueue.async {
+                    let result = Vault.set(value)
+                    DispatchQueue.main.async {replyHandler(result,nil)}
+                }
             case "open":
                 guard let url = URL(string:value),url.scheme?.lowercased()=="https",url.host != nil else {replyHandler(false,nil);return}
                 UIApplication.shared.open(url,options:[:]) { ok in replyHandler(ok,nil) }

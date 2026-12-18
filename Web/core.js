@@ -6479,7 +6479,7 @@ function sdkPluginAssets(html,plugin,basePath,activate) {
       active.add(name);
       let url = '';
       if (/^data:[\w+./-]+;base64,[A-Za-z0-9+/=]*$/.test(source)) url = source;
-      else if (/\.m?js$/i.test(name)) url = encode(source,'text/javascript');
+      else if (/\.m?js$/i.test(name)) url = encode(typeof rfPanelSource==='function'?rfPanelSource(plugin,name,source):source,'text/javascript');
       else if (/\.css$/i.test(name)) url = encode(styles(source,name),'text/css');
       else if (/\.svg$/i.test(name)) url = encode(source,'image/svg+xml');
       active.delete(name);
@@ -7191,13 +7191,16 @@ async function frontHistoryRPC(ctx,path,args=[]){
  if(path==='memory.getShortTermLength')return 0;
  if(path==='memory.current')return {id:frontId(s.uuid+'/memory'),enabled:!!s.memory?.enabled,
   memories:Array.isArray(s.memory?.memories)?s.memory.memories.filter(t=>typeof t==='string'):[]};
+ if(path==='message.current'||path==='message.get'){
+  if(path==='message.get'&&Number.isSafeInteger(first?.index))return frontPublicMessage(rfRowAt(s,first.index));
+  const id=path==='message.current'?ctx.mid:first;
+  if(id==null&&path==='message.current')return frontPublicMessage(rfLastRow(s));
+  const round=ctx.meta?.roundIndex;
+  const local=Number.isInteger(round)?rfRowsIn(s,round,round+1).find(m=>m.id===id):null;
+  return frontPublicMessage(local||rfGetRow(s,id))
+ }
  const rows=frontMessages(s);
  const byId=id=>Number.isSafeInteger(id)?rows.find(m=>m.id===id):undefined;
- if(path==='message.current')return frontPublicMessage(ctx.mid==null?rows.at(-1):byId(ctx.mid));
- if(path==='message.get'){
-  const m=Number.isSafeInteger(first?.index)?rows.at(first.index):byId(first);
-  return frontPublicMessage(m)
- }
  if(path==='message.count')return rows.length;
  if(path==='message.find')return frontFindMessages(rows,first,second).map(frontPublicMessage);
  const m=byId(path==='message.update'?first?.id:first);
@@ -7282,7 +7285,7 @@ function frontRefresh(s,change='',message){
 }
 function frontEvent(type,s,change='added',message){
  for(const c of frontPool.values())if(!c.dead&&c.ready&&c.s===s&&c.kind==='plugin'&&c.runtime&&c.p.permissions.includes('message')){
-  const rows=message?[message]:frontMessages(s).filter(m=>m.roundIndex===s.history.length-1);
+  const rows=message?[message]:rfRowsIn(s,s.history.length-1,s.history.length);
   for(const m of rows)frontEmit(c,type,{chatId:frontId(s.uuid),message:frontPublicMessage(m),change,messageId:m.id})
  }
 }
@@ -7328,8 +7331,9 @@ async function frontVariable(c,op,args){
  const s=c.s,r=s?.history.at(-1),k=s?.mult?s.ids[0]:'joint';
  const seed=scope==='global'&&s?lib.globals:scope==='chat'&&s?r?.state?.[k]?.variables??s.frontVars??s.history[0]?.initialVars:undefined;
  const id=JSON.stringify([scope,scope==='plugin'?c.p.id:s?.uuid||c.p?.id||'preview',scope==='message'?c.mid:'']);
- const vars=copyOf(seed||lib.frontVars?.[id]||{});
- if(op==='list')return vars;
+ const source=seed||lib.frontVars?.[id]||{};
+ if(op==='list')return copyOf(source);
+ const vars=save?copyOf(source):source;
  let o=vars;const last=parts.pop();
  for(const a of parts){
   if(!Object.hasOwn(o,a)||!o[a]||typeof o[a]!=='object'){
@@ -7337,7 +7341,7 @@ async function frontVariable(c,op,args){
   }o=o[a]
  }
  const prev=Object.hasOwn(o,last)?o[last]:null;
- if(op==='get')return prev;
+ if(op==='get')return prev&&typeof prev==='object'?copyOf(prev):prev;
  if(op==='unset')delete o[last];
  else if(op==='set'||op==='update')o[last]=op==='update'?{...prev,...val}:val;
  else throw Error('不支持此变量操作');
@@ -7422,7 +7426,7 @@ async function frontRPC(c,path,args){
  if(path==='generate')return frontGenerate(c,args);
  if(path==='text.isAvailable')return !!(lib.api.live&&lib.api.profiles[lib.api.main]?.model);
  if(path.endsWith('.isAvailable'))return false;
- if(c.p&&path==='message.current'&&c.mid==null)return null;
+ if(c.p&&path==='message.current'&&c.mid==null&&!c.s)return null;
  if(group==='regex')return frontRegexRPC(c,path,args);
  if(['message','chat','memory'].includes(group))return frontHistoryRPC(c,path,args);
  if(['character','persona','lorebook','preset'].includes(group))return frontResourceRPC(c,path,args);
@@ -7453,30 +7457,33 @@ function frontSections(text){
 function frontNonce(){
  const xs=crypto.getRandomValues(new Uint32Array(4));return Array.from(xs,x=>x.toString(16).padStart(8,'0')).join('')
 }
-function frontBridgeInit(boot,ticket,setup){
+function frontBridgeInit(boot,ticket,setup,makeSurface){
  'use strict';
  const channel=new MessageChannel(),port=channel.port1,waiting=new Map();
  let notify,serial=0;
  const post=x=>port.postMessage(JSON.stringify(x));
+ const surface=makeSurface?.(boot,post);
  const report=e=>post({error:String(e?.message||e?.reason?.message||e?.reason||e||'脚本错误').slice(0,300)});
  window.addEventListener('error',e=>{if(e.message)report(e);else if(e.target?.tagName==='SCRIPT')report('脚本加载失败，请检查插件资源路径')},true);
  window.addEventListener('unhandledrejection',report);
  const rpc=(path,args)=>new Promise((resolve,reject)=>{
   const id=++serial;if(waiting.size>=80)return reject(Error('等待中的操作过多'));
-  waiting.set(id,{resolve,reject});post({id,path,args})
+  waiting.set(id,{resolve,reject,path});post({id,path,args})
  });
  port.onmessage=async e=>{
   const r=e.data;
+  if(r.present){surface?.present();return}
+  if(r.layout){window.dispatchEvent(new Event('resize'));return}
   if(r.event&&notify){try{const value=await notify(r.event,r.data);if(r.handle)post({handle:r.handle,value})}catch(ex){report(ex)}return}
   const p=waiting.get(r.id);if(!p)return;waiting.delete(r.id);
-  if(r.fail)p.reject(Error(r.fail));else p.resolve(r.value)
+  if(r.fail)p.reject(Error(r.fail));else {if(p.path==='message.current')surface?.message(r.value);p.resolve(r.value)}
  };
  parent.postMessage({dj32:ticket},'*',[channel.port2]);
  if(setup)setup(boot,rpc,f=>{notify=f});
  let scheduled=false,last=0;
  function measure(){
   scheduled=false;
-  if(!document.body)return;
+  if(!document.body||surface||boot.runtime)return;
   const b=document.body,rect=b.getBoundingClientRect(),margin=parseFloat(getComputedStyle(b).marginBottom)||0;
   const h=Math.ceil(rect.top+Math.max(rect.height,b.scrollHeight)+margin);
   if(h!==last){last=h;post({height:h})}
@@ -7484,7 +7491,7 @@ function frontBridgeInit(boot,ticket,setup){
  function change(){if(!scheduled){scheduled=true;requestAnimationFrame(measure)}}
  window.addEventListener('load',change);
  document.addEventListener('DOMContentLoaded',()=>{
-  change();if(self.ResizeObserver)new ResizeObserver(change).observe(document.body);
+  if(!surface&&!boot.runtime){change();if(self.ResizeObserver)new ResizeObserver(change).observe(document.body)}
   document.addEventListener('toggle',change,true);
   document.addEventListener('click',e=>{const a=e.target.closest?.('a');if(a&&a.getAttribute('href')?.startsWith('#')===false)e.preventDefault()});
   setTimeout(()=>post({ready:true}),0)
@@ -7497,7 +7504,7 @@ function frontDoc(c){
  if(p)boot.plugin={id:p.id,name:p.name,version:p.version,manifest:p.manifest,config:p.config,defaults:p.defaults,locale:p.locale,localeName:p.localeName};
  const js=c.run?"'unsafe-inline' data: blob:":"'nonce-"+nonce+"'";
  const rules="default-src 'none'; connect-src 'none'; frame-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline' data:; font-src data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'; script-src "+js;
- const code='('+frontBridgeInit.toString()+')('+JSON.stringify(boot).replaceAll('<','\\u003c')+',"'+c.ticket+'",'+(c.run?setupTavoSDK.toString():'null')+');';
+ const code='('+frontBridgeInit.toString()+')('+JSON.stringify(boot).replaceAll('<','\\u003c')+',"'+c.ticket+'",'+(c.run?setupTavoSDK.toString():'null')+','+(p&&c.run&&!c.runtime?rfPageSurface.toString():'null')+');';
  const script='<script nonce="'+nonce+'">'+code.replace(/<\/script/gi,'<\\/script')+'<\/script>';
  const wrap=source=>'(function(tavo,window,document){\n'+source+'\n}).call(window,window.tavo,window,document);';
  const entry=p?.entry&&c.run&&!c.fragment?'<script defer type="text/javascript" src="data:text/javascript;charset=utf-8;base64,'+frontB64(wrap(p.entry))+'"><\/script>':'';
@@ -7525,8 +7532,9 @@ function frontReady(c){
  const chatId=c.s?frontId(c.s.uuid):null;
  frontEmit(c,'ready',{chatId});
  if(c.p)rfPluginReady(c);
+ if(c.presentOnReady)rfShowPlugin(c);
  if(c.action){
-  const m=c.s?frontMessages(c.s).at(-1):null;
+  const m=c.s?rfLastRow(c.s,c.action.kind==='lastMessageActions'&&c.action.role==='character'?'assistant':null):null;
   frontEmit(c,'action',{kind:c.action.kind==='composerActions'?'inputActions':c.action.kind,id:c.action.id,chatId,messageId:m?.id??null,role:m?.role||'assistant'})
  }
 }
@@ -7535,14 +7543,19 @@ async function frontReceive(c,port,ev){
  let v;try{v=JSON.parse(ev.data)}catch{return}
  if(!v||typeof v!=='object')return;
  if(v.handle&&c.runtime){c.pending?.get(v.handle)?.(v.value);return}
- if(Number.isFinite(v.height)){const h=Math.min(1800,Math.max(38,Math.ceil(v.height)));c.frame.style.height=h+'px';return}
+ if(v.surface){rfSetSurface(c,v.surface);return}
+ if(Number.isFinite(v.height)&&!c.p){const h=Math.min(1800,Math.max(38,Math.ceil(v.height)));c.frame.style.height=h+'px';return}
  if(v.ready){if(!c.ready)frontReady(c);return}
  if(v.error){rfMountFault(c,v.error);return}
  if(!Number.isSafeInteger(v.id)||!c.run)return;
  const id=v.id;
  try{
-  if(++c.calls>2000)throw Error('此页面操作过多，请重新打开');
-  const val=await frontRPC(c,v.path,v.args);if(!c.dead)port.postMessage({id,value:val===undefined?null:copyOf(val)})
+  const now=Date.now();
+  if(!c.calledAt||now-c.calledAt>10000){c.calls=0;c.calledAt=now}
+  if(++c.calls>2000)throw Error('调用过于频繁，请稍后重试');
+  // MessagePort already makes a structured clone. Avoid re-encoding entire files.
+  const val=await frontRPC(c,v.path,v.args);
+  if(!c.dead&&c.port===port)port.postMessage({id,value:val??null})
  }catch(e){const msg=String(e?.message||'不支持此调用').slice(0,250);frontStatus(c,msg,true);if(!c.dead)port.postMessage({id,fail:msg})}
 }
 window.addEventListener?.('message',e=>{
@@ -7553,6 +7566,7 @@ window.addEventListener?.('message',e=>{
  }
 });
 function frontDispose(c){
+ clearTimeout(c.suspendTimer);c.suspendTimer=null;if(c.box&&c.fragment&&c.mid!=null)rfAttachmentObserver?.unobserve(c.box);
  clearTimeout(c.startTimer);c.early=null;c.earlySize=0;c.dead=true;c.onBoot?.();c.onBoot=null;frontClean(c);c.abort?.abort();c.cancelPermit?.();c.port?.close();c.port=null;frontPool.delete(c.id)
 }
 function frontSweep(){
@@ -7568,6 +7582,7 @@ function frontFrame(src,meta={},extra={}){
  const id=uid(),kind=extra.kind||'message';
  const c={src,meta,id,kind,run:kind!=='message'||frontTrust&&!frontPaused,s:meta.s||null,...extra};
  frontPool.set(id,c);
+ if(kind==='plugin')return `<section class="front-frame front-plugin" data-rf-surface="pending" data-front="${id}"><div class="front-mount"></div></section>`;
  const switcher=kind==='message'?btn('frontSwitch',c.run?'停用 JS':'运行 JS','link',id):'';
  return `<section class="front-frame front-${kind}" data-front="${id}"><div class="front-mount"></div><div class="front-bar"><span class="front-status">加载中…</span>${switcher}${kind==='message'?btn('frontSource','源码','link',id):''}${btn('frontExpand','展开','link',id,'eye')}</div></section>`
 }
@@ -7592,11 +7607,12 @@ function frontMount(root){
  if(!root?.querySelectorAll)return;
  if(root===$('scene'))frontSceneSlots(playing);
  if(!frontWatcher&&typeof MutationObserver!=='undefined'){
-  frontWatcher=new MutationObserver(frontSweep);frontWatcher.observe(document.body,{subtree:true,childList:true})
+  frontWatcher=new MutationObserver(rfObserveRemoval);frontWatcher.observe(document.body,{subtree:true,childList:true})
  }
  for(const box of root.querySelectorAll('[data-front]')){
   const c=frontPool.get(box.dataset.front);if(!c||c.box)continue;
   c.box=box;
+  if(rfWatchAttachment(c))continue;
   try{frontReload(c)}catch(e){rfMountFault(c,e.message)}
  }
  frontSweep()
@@ -7650,7 +7666,7 @@ function frontHub(){
  const count=plugPackages().filter(p=>p.enabled).length;
  const active=frontSession();
  frontBack=null;
- const role=frontMessages(active).at(-1)?.role==='user'?'user':'character';
+ const role=rfLastRow(active)?.role==='user'?'user':'character';
  const shortcuts=(active?plugPackages().filter(p=>p.enabled).map(p=>btn('frontPin',(frontRunning.has(p.id)?'停止 · ':'挂载 · ')+p.name,'link',p.id,'puzzle')).join(''):'')+pluginShortcuts(role)+plugPackages().map(p=>pluginActions(p).filter(x=>x.kind==='htmlFragments').map(x=>plugActionLink(p,x)).join('')).join('');
  const toggle=(k,yes,t,h)=>`<div class="row front-line"><div><b>${t}</b><small>${h}</small></div><button role="switch" aria-label="${t}" aria-checked="${yes}" aria-pressed="${yes}" data-go="${k}" class="slide"></button></div>`;
  modal('前端与插件','puzzle',`<div class="front-nav">
@@ -7667,20 +7683,27 @@ function pluginLaunch(id,kind='panel',actionId=''){
  const p=plugById(id);if(!p?.enabled)return toast('请先启用插件');
  const list=pluginActions(p),action=kind==='panel'?null:list.find(x=>x.kind===kind&&x.id===actionId);
  if(kind!=='panel'&&!action)return toast('该入口已隐藏或移除');
- const frag=kind==='htmlFragments'?action:list.find(x=>x.kind==='htmlFragments');
+ const frag=kind==='htmlFragments'?action:list.find(x=>x.kind==='htmlFragments'&&x.location==='chat')||list.find(x=>x.kind==='htmlFragments');
  let path=String(frag?.src||'').replace(/^\.?\//,'');
  if(path.startsWith('plugins/'+p.id+'/'))path=path.slice(9+p.id.length);
  const content=path&&Object.hasOwn(p.files,path)?p.files[path]:'';
  if(frag&&!content)return toast('未找到页面资源 · '+path);
- const s=frontSession(),m=frontMessages(s).at(-1),role=m?.role==='user'?'user':'character';
+ const s=frontSession(),m=s?rfLastRow(s,kind==='lastMessageActions'&&action?.role==='character'?'assistant':null):null,role=m?.role==='user'?'user':'character';
  const runtime=frontRunning.get(id);
- if(action&&kind!=='htmlFragments'&&s&&runtime?.s===s&&runtime.ready&&!runtime.dead){
-  if(!$('overlay').hidden)close();
-  return frontEmit(runtime,'action',{kind:kind==='composerActions'?'inputActions':kind,id:actionId,chatId:frontId(s.uuid),messageId:m?.id??null,role:m?.role||'assistant'})
+ if(s&&runtime?.s===s&&!runtime.dead){
+  const target=[...frontPool.values()].find(c=>!c.dead&&c.s===s&&c.p===p&&c.fragment&&c.fragmentId===frag?.id&&(c.mid==null||c.mid===m?.id));
+  if(action&&kind!=='htmlFragments'){
+   if(!$('overlay').hidden)close();
+   const detail={kind:kind==='composerActions'?'inputActions':kind,id:actionId,chatId:frontId(s.uuid),messageId:m?.id??null,role:m?.role||'assistant'};
+   if(!runtime.ready){runtime.nextAction=detail;return}
+   if(target?.mid==null&&p.id==='dev.tavo.zhihuiji'&&['studio','illustrate'].includes(actionId))rfShowPlugin(target);
+   return frontEmit(runtime,'action',detail)
+  }
+  if(target){close();return rfShowPlugin(target)}
  }
  const links=list.filter(x=>x.kind!=='lastMessageActions'||x.role==='any'||x.role===role);
  const src=content||'<p style="font-size:14px;color:#775950;padding:10px 0">已加载插件脚本。请选择上方操作。</p>';
- const block=frontFrame(src,{s},{kind:'plugin',p,basePath:path,fragmentId:frag?.id??null,mid:frag?.location==='messages'?m?.id:null,action:kind!=='htmlFragments'?action:null});
+ const block=frontFrame(src,{s},{kind:'plugin',p,basePath:path,fragmentId:frag?.id??null,presentOnReady:!!frag,mid:frag?.location==='messages'?m?.id:null,action:kind!=='htmlFragments'?action:null});
  modal(p.name,'puzzle',`<div class="row front-actions"><span class="front-help">${s?esc(world(s.wid).name)+' · 当前剧情':'大厅试用 · 无聊天记录'}</span>${frontPinButton(p)}${btn('plugInfo','插件详情','link',id,'gear')}</div><div class="plug-links front-actions">${links.map(x=>plugActionLink(p,x)).join('')}</div>${block}${frontDraftMarkup(s)}
  <div class="actionbar">${btn('frontHub','返回前端与插件')+btn('close',s?'回到剧情':'完成','pill gold')}</div>`);
  $('dialog').classList.add('wide');frontAttach()

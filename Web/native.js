@@ -86,7 +86,7 @@ function djInstall(){
    clearTimeout(djHomeTimer);if(activeJob)return toast('生成中，请稍后重新导入');
    djExternal=djFileArray(p.items);djImportMenu()
   }
-  if(kind==='sleep')djSaveNow();
+  if(kind==='sleep')return djSaveNow()??true;
   return true
  };
  new MutationObserver(()=>djHomeSoon()).observe($('overlay'),{attributes:true,attributeFilter:['hidden']});
@@ -102,19 +102,99 @@ function djHomeSoon(){
    cast:team().slice(0,4).map(x=>({id:x.id,name:x.name,avatar:x.face!=null?'cast'+x.face:''}))}).catch(e=>toast(e.message))
  },80)
 }
-let djSavedRevision=-1,djWriting=null,djSaveQueued=false;
+// The JS heap and plugin API retain ordinary strings and arrays. The transport
+// separates large values only at the checkpoint boundary. Never cache mutable
+// objects by identity: a plugin may edit an old turn without replacing it.
+let djBlobKeys=new Map();
+function djSnapshot(state,known=djBlobKeys){
+ const nonce=frontNonce(),marker='@rf:'+nonce+':';
+ const keys=new Map(),assets={};
+ function intern(text){
+  let id=keys.get(text);
+  if(id)return id;
+  id=known.get(text);
+  if(!id){id=frontNonce();assets[id]=text}
+  keys.set(text,id);
+  return id
+ }
+ const value=JSON.stringify(state,(name,item)=>{
+  if(typeof item==='string'){
+   // A malformed UTF-16 string must round-trip through JSON escaping, not
+   // through a native UTF-8 text file that would replace lone surrogates.
+   if(item.length>=32768||item.startsWith(marker)){
+    if(item.isWellFormed?!item.isWellFormed():/[\uD800-\uDFFF]/u.test(item))return item;
+    return marker+intern(item)
+   }
+  }else if(name==='history'&&Array.isArray(item)&&item.length>=32){
+   // Append-only conversations usually change just their final block. Compare
+   // exact text so edits and rewinds are always saved, including nested state.
+   const blocks=[];
+   for(let i=0;i<item.length;i+=32)blocks.push(intern(JSON.stringify(item.slice(i,i+32))));
+   return {[marker]:blocks}
+  }
+  return item
+ });
+ return {keys,args:{value,nonce,refs:[...keys.values()],assets}}
+}
+function djUnpackSnapshot(raw){
+ const keys=new Map();
+ if(typeof raw==='string')return {state:JSON.parse(raw),keys};
+ if(!/^[0-9a-f]{32}$/.test(raw?.nonce)||typeof raw.value!=='string'||!raw.assets)throw Error('存档索引损坏');
+ const marker='@rf:'+raw.nonce+':';
+ function read(id){
+  if(typeof id!=='string'||!/^[0-9a-f]{32}$/.test(id)||!Object.hasOwn(raw.assets,id)||typeof raw.assets[id]!=='string')throw Error('存档资源缺失');
+  const text=raw.assets[id];keys.set(text,id);return text
+ }
+ const state=JSON.parse(raw.value,(_,item)=>{
+  if(typeof item==='string'&&item.startsWith(marker))return read(item.slice(marker.length));
+  if(item&&typeof item==='object'&&Object.hasOwn(item,marker)){
+   if(!Array.isArray(item[marker])||Object.keys(item).length!==1)throw Error('聊天索引损坏');
+   const history=[];
+   for(const id of item[marker]){
+    const part=JSON.parse(read(id));
+    if(!Array.isArray(part)||!part.length||part.length>32)throw Error('聊天记录损坏');
+    history.push(...part)
+   }
+   return history
+  }
+  return item
+ });
+ return {state,keys}
+}
+let djSavedRevision=-1,djWriting=null,djSaveQueued=false,djDirtySince=null,djIdleSave=null;
+function djCancelScheduled(){
+ clearTimeout(djSaving);
+ if(djIdleSave!=null){window.cancelIdleCallback?.(djIdleSave);djIdleSave=null}
+}
+function djQueueSave(){
+ if(!djCanSave)return false;
+ if(document.hidden){djSaveNow();return true}
+ djCancelScheduled();
+ const now=Date.now();
+ djDirtySince??=now;
+ const left=Math.max(0,2400-(now-djDirtySince));
+ djSaving=setTimeout(()=>{
+  if(left<=480||typeof window.requestIdleCallback!=='function'){djSaveNow();return}
+  djIdleSave=window.requestIdleCallback(djSaveNow,{timeout:Math.min(left-480,450)})
+ },Math.min(480,left));
+ return true
+}
 function djSaveNow(){
  if(!djPort||!djCanSave)return;
- clearTimeout(djSaving);
+ djCancelScheduled();djDirtySince=null;
  if(djSavedRevision===revision)return;
  if(djWriting){djSaveQueued=true;return djWriting}
  const rev=revision;
  try{
-  const value=JSON.stringify(lib);
-  djWriting=djNative('save',{value}).then(()=>{djSavedRevision=rev}).catch(e=>toast('存档失败 · '+e.message)).finally(()=>{
+  const {keys,args}=djSnapshot(lib);
+  djWriting=djNative('save',args).then(ok=>{
+   if(ok!==true)throw Error('未收到写入确认');
+   djBlobKeys=keys;djSavedRevision=rev
+  }).catch(e=>toast('存档失败 · '+e.message)).then(()=>{
    djWriting=null;
    const pending=djSaveQueued;djSaveQueued=false;
-   if(revision!==rev&&(pending||document.hidden))djSaveNow()
+   if(revision!==rev&&(pending||document.hidden))return djSaveNow();
+   return djSavedRevision===revision
   });
   return djWriting
  }catch(e){toast('无法保存 · '+e.message)}
@@ -126,12 +206,13 @@ async function djVaultStore(){
 }
 async function djRestore(){
  if(!djPort)return restore();
+ djCanSave=false;
  let raw;
  try{raw=await djNative('load');
- if(raw){
-  const parsed=JSON.parse(raw);
+ if(raw!==''){
+  const {state:parsed,keys}=djUnpackSnapshot(raw);
   if(!parsed?.presets?.length||!parsed.api?.profiles?.length||!Array.isArray(parsed.team))throw Error('存档结构不完整');
-  lib=parsed
+  lib=parsed;djBlobKeys=keys
  }
  djCanSave=true
  }catch(e){toast('存档未载入，已暂停写入 · '+e.message);return}

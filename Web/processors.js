@@ -101,15 +101,16 @@ async function djProcessorsRPC(c,path,args){
  // Frames are physically contained within the host's safe content area.
  const frame=c.frame,rect=frame.getBoundingClientRect();
  if(!rect.height)return {topSafe:0,topBar:0,bottomInput:0,bottomSafe:0};
+ const panel=c.box?.dataset?.rfSurface==='panel';
  const safe=document.createElement('div');
  safe.style.cssText='pointer-events:none;visibility:hidden;position:fixed;inset:0;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)';
  document.body.append(safe);
  const style=getComputedStyle(safe),st=parseFloat(style.paddingTop)||0,sb=parseFloat(style.paddingBottom)||0;
  safe.remove();
- const top=document.querySelector('#scene:not([hidden]) .rf-head'),bottom=document.querySelector('#scene:not([hidden]) .rf-compose');
+ const top=document.querySelector('#scene:not([hidden]) .rf-head'),bottom=document.querySelector('#scene:not([hidden]) .rf-footer');
  const clamp=x=>Math.max(0,Math.min(rect.height,x)),h=innerHeight;
  const topSafe=clamp(st-rect.top),bottomSafe=clamp(rect.bottom-h+sb);
- const inside=frame.closest('#scene')&&!frame.closest('.front-large');
+ const inside=frame.closest('#scene')&&!panel&&!frame.closest('.front-large');
  return {topSafe,bottomSafe,
   topBar:inside&&top?Math.max(topSafe,clamp(top.getBoundingClientRect().bottom-rect.top)):topSafe,
   bottomInput:inside&&bottom?Math.max(bottomSafe,clamp(rect.bottom-bottom.getBoundingClientRect().top)):bottomSafe}

@@ -52,7 +52,7 @@ swap("if(path==='generate')return frontGenerate(c,args);","if(path==='generate')
 app=app[:app.index("async function frontGenerate(c,args)")] +app[app.index("async function frontRPC(c,path,args)"):]
 swap('网页版暂不支持','当前尚不支持')
 swap("if(to==='home')return;","if(to==='home'){djHomeSoon();return}")
-swap("function persist(){\n revision++;","function persist(){\n revision++;if(djPort){clearTimeout(djSaving);djSaving=setTimeout(djSaveNow,480);return djCanSave}")
+swap("function persist(){\n revision++;","function persist(){\n revision++;if(djPort)return djQueueSave();")
 swap("lib.api=draft;secrets=tempKeys.slice();","lib.api=draft;secrets=tempKeys.slice();if(lib.vault)djVaultStore().catch(e=>toast(e.message));")
 swap("vectorSecret=key;lib.vector=cfg;","vectorSecret=key;lib.vector=cfg;if(lib.vault)djVaultStore().catch(e=>toast(e.message));")
 swap("密钥仅在当前页面使用，重新打开后请重新填写","默认仅在运行期间保存密钥，可在「原生服务与密钥」开启钥匙串")
@@ -67,8 +67,9 @@ swap("const provider=p.provider||'openai',body=DJProvider.build(built.body,provi
 swap("const res=await DJProvider.request({provider:p.provider,stream:p.stream", "const res=await djChatRequest({provider:p.provider,stream:p.stream")
 swap('job.parts.set(p.key,full);interim()}});','job.parts.set(p.key,full);interim()}},s,p.name);')
 app=app[:app.index('function frontConfirm(c,title,detail)')]+read('permission.js')+'\n'+app[app.index('function frontRefresh(s,change='):]
+app=app[:app.index("function frontMessages(s){")]+read("readCache.js")+'\n'+app[app.index("function frontPublicMessage(m){"):]
 extensions=[]
-for name in ['native','catalog','vector','theme','files','processors','services','tools','speech','pluginFiles','pluginMount','chat']:
+for name in ['native','catalog','vector','theme','files','processors','services','tools','speech','pluginFiles','pluginSurface','pluginMount','chat']:
  source=read(name+'.js')
  if 'function setupDJ' in source:
   start=source.index('function setupDJ')
@@ -77,7 +78,7 @@ for name in ['native','catalog','vector','theme','files','processors','services'
   add('  window.tavo = sdk;', '  ('+sdk+')(sdk,rpc,boot);')
  extensions.append(source)
 add("function act(go,id,el){",'\n'.join(extensions))
-app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 1.0')
+app=app.replace('渡界','软饭馆').replace('软饭馆 4.0','软饭馆 1.0.1')
 app=app.replace('<!--',r'\x3c!--').replace('</script',r'<\/script')
 Path('build').mkdir(exist_ok=True)
 Path('build/combined.js').write_text(app)

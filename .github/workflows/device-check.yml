@@ -25,10 +25,14 @@ jobs:
         run: bash build-ios.sh
       - name: Run integration tests
         run: node --test Tests/*.test.cjs
+      - name: Verify atomic saves and recovery on disk
+        run: |
+          swiftc -parse-as-library -swift-version 5 Dujie/SnapshotStore.swift Tests/SnapshotTests.swift -o build/test-store
+          build/test-store
       - uses: actions/upload-artifact@v4
         with:
           name: RuanFanGuan-iOS-unsigned
-          path: build/RuanFanGuan-1.0-unsigned.ipa
+          path: build/RuanFanGuan-1.0.1-unsigned.ipa
           if-no-files-found: error
           compression-level: 0
           retention-days: 14

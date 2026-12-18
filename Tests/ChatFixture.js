@@ -1,5 +1,5 @@
 // Injected into a disposable copy of the packaged page by ChatPreview.swift.
-// Only the self-contained code below runs in the two plugin sandboxes.
+// Only self-contained test packages are run inside the plugin sandboxes.
 window.__runChatFixture = async () => {
   function runtime() {
     const p = window.tavo.plugin;
@@ -143,5 +143,103 @@ window.__runChatFixture = async () => {
   if (!(await fresh) || rfPermissionList(plugin).length) throw Error('Temporary permission persisted');
   pluginStop(plugin.id);
   if (running() || frames().length) throw Error('Plugin did not stop cleanly');
-  return 'OK · .tpg · permission digest · chat:opened · htmlFragments DOM + metadata · startup relay · message:added · retained iframe · automatic activation · remembered and revoked permission · stop';
+
+  // A second package models a floating control and an initially empty attachment
+  // slot. The host must not treat either as a scrollable, framed document.
+  function floatingRuntime() {
+    const p = window.tavo.plugin;
+    p.onLastMessageAction('preview', ({messageId}) => p.emit('open-screen', messageId));
+  }
+  function floatingPage() {
+    const p = window.tavo.plugin;
+    const camera = document.getElementById('camera');
+    const panel = document.getElementById('panel');
+    const dismiss = document.getElementById('dismiss');
+    let opens = 0;
+    function show(id) {
+      panel.hidden = false;
+      camera.hidden = true;
+      return p.storage.set('preview', {id, count:++opens});
+    }
+    camera.onclick = () => show(null);
+    dismiss.onclick = () => { panel.hidden = true; camera.hidden = false };
+    p.on('open-screen', show);
+    p.on('dismiss-screen', () => dismiss.click());
+  }
+  const screenManifest = {
+    ...manifest, id:'test.rf.surface', name:'浮窗测试',
+    contributes:{
+      lastMessageActions:[{id:'preview', label:'预览最新回复', role:'character'}],
+      htmlFragments:[
+        {id:'camera', mount:'/chat/body/end', src:'screen.html'},
+        {id:'attachment', mount:'/messages/end?role=character', src:'attachment.html'}
+      ]
+    }
+  };
+  const z = DJTpg.zipStore({
+    'manifest.json':JSON.stringify(screenManifest),
+    'main.js':'(' + floatingRuntime.toString() + ')()',
+    'screen.html':'<button id="camera" style="position:fixed;right:16px;bottom:90px;width:48px;height:48px">相机</button>' +
+      '<section hidden id="panel" style="position:fixed;inset:12px;background:white;overflow:auto">' +
+      '<button id="dismiss">关闭</button><p>最新回复</p></section>' +
+      '<script>(' + floatingPage.toString() + ')()<\/script>',
+    'attachment.html':'<span hidden data-attachment-anchor></span>'
+  });
+  const screen = plugRecord(await DJTpg.parse(z, 'floating.tpg'));
+  screen.enabled = true;
+  lib.plugins = [screen];
+  await frontPinOK(screen.id);
+  const limit = performance.now() + 14000;
+  const live = () => [...frontPool.values()].filter(c => c.p===screen && !c.dead);
+  const mode = c => c?.box?.dataset.rfSurface;
+  const ui = () => live().find(c => c.fragment && c.mid==null);
+  const attachment = id => live().find(c => c.fragment && c.mid===id);
+  const ready = async (check, reason) => {
+    while (performance.now()<limit) {
+      const failed = live().find(c => c.fault);
+      if (failed) throw Error(reason+' · '+failed.fault);
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve,40));
+    }
+    const modes = live().map(c => [c.fragmentId, mode(c), c.frame?.getBoundingClientRect().height]);
+    throw Error(reason+' · '+JSON.stringify(modes));
+  };
+  const feed = $('rfFeed');
+  const hit = () => document.elementFromPoint(innerWidth/2, innerHeight/2);
+  const latest = () => frontMessages(playing).findLast(m=>m.role==='assistant' && !m.hidden).id;
+  const isFloating = () => ui()?.ready && mode(ui())==='float' && feed.contains(hit());
+  await ready(isFloating, 'Floating button blocks the chat');
+  const retained = ui().frame;
+  const verifySurface = async count => {
+    const id = latest();
+    await ready(() => attachment(id)?.ready && mode(attachment(id))==='empty' && isFloating(), 'Empty attachment slot');
+    const slot = attachment(id).box;
+    if ((slot.closest('.front-inline') || slot).getBoundingClientRect().height>1)
+      throw Error('Empty attachment reserved a chat row');
+    for (const c of live().filter(c => c.fragment)) {
+      const root = c.box.closest('.front-inline') || c.box;
+      if (root.querySelector('.front-bar,.front-inline-title,[data-go="frontExpand"]'))
+        throw Error('Extra plugin toolbar in chat');
+    }
+    const action = document.querySelector('#rfActions [data-go="plugRun"]');
+    if (!action || !action.getBoundingClientRect().width) throw Error('Missing last message action');
+    const extent = feed.scrollHeight;
+    action.click();
+    await ready(() => mode(ui())==='panel' && screen.store.preview?.count===count && hit()===retained,
+      'Single action did not open the panel');
+    const panel = retained.getBoundingClientRect();
+    if (panel.width<innerWidth*.85 || panel.height<innerHeight*.85) throw Error('Clipped plugin panel '+panel.width+' × '+panel.height);
+    if (screen.store.preview.id!==id) throw Error('Panel used the wrong message');
+    if (Math.abs(feed.scrollHeight-extent)>1) throw Error('Plugin overlay changed the scroll range');
+    frontEmit(ui(),'relay',{key:'dismiss-screen'});
+    await ready(isFloating,'Panel did not give control back to the chat');
+    if (ui().frame!==retained || Math.abs(feed.scrollHeight-extent)>1) throw Error('Panel reset on close');
+  };
+  await verifySurface(1);
+  await frontSubmit('渡船来了吗？');
+  await frontSubmit('那我们出发吧。');
+  await verifySurface(2);
+  pluginStop(screen.id);
+  if (live().length || retained.isConnected) throw Error('Floating panel leaked after plugin stop');
+  return 'OK · .tpg · permission digest · chat:opened · htmlFragments DOM + metadata · startup relay · message:added · retained iframe · automatic activation · remembered and revoked permission · stop · one tap full viewport · no blank attachment or toolbar · retained floating control';
 };

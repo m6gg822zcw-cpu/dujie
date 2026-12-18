@@ -83,7 +83,8 @@ function rfFlushRelay(c){
 function rfPluginReady(c){
  if(c.runtime){
   if(!c.quiet&&!c.fault)toast('已挂载 · '+c.p.name);
-  if(c.s===frontSession())mountFrames($('scene'))
+  if(c.s===frontSession())mountFrames($('scene'));
+  if(c.nextAction){frontEmit(c,'action',c.nextAction);c.nextAction=null}
  }else if(c.fragment)rfFlushRelay(c);
  if(c.fault)rfMountNotice(c.s)
 }
@@ -123,8 +124,8 @@ function frontSceneSlots(s){
     const prev=existing.get(slotKey);existing.delete(slotKey);
     if(prev&&prev.p===p&&prev.src===content)return;
     if(prev)rfCleanSlot(prev);
-    const code=frontFrame(content,{s},{kind:'plugin',p,basePath:path,mid,slotKey,fragment:true,fragmentId:item.id,title:p.name});
-    const at='<div class="front-inline"><div class="front-inline-title">'+btn('frontPin',p.name+' · 停止','link',p.id,'puzzle')+'</div>'+code+'</div>';
+    const code=frontFrame(content,{s,roundIndex:m?.roundIndex},{kind:'plugin',p,basePath:path,mid,latest:m?.roundIndex===s.history.length-1,slotKey,fragment:true,fragmentId:item.id,title:p.name});
+    const at='<div class="front-inline">'+code+'</div>';
     target.insertAdjacentHTML(position,at)
    }
    if(/^\/chat(?:\/(?:head|body)\/(?:start|end))?$/.test(where)){
@@ -132,9 +133,20 @@ function frontSceneSlots(s){
    }
    if(!/^\/messages\/(start|end)$/.test(where))continue;
    const start=where.endsWith('/start'),role=opts.get('role'),position=opts.get('position');
-   rows??=frontMessages(s).filter(m=>!m.hidden);
+   rows??=rfRowsIn(s,rfState.start,rfState.end).filter(m=>!m.hidden);
    const matching=rows.filter(m=>!role||role==='any'||role===m.role||role==='character'&&m.role==='assistant');
-   const selected=position==='first'?matching.slice(0,1):position==='last'?matching.slice(-1):matching;
+   let selected=matching;
+   const wantedRole=role==='character'?'assistant':role==='any'?null:role;
+   if(position==='last'){
+    const last=rfLastRow(s,wantedRole);
+    selected=last?[last]:[]
+   }else if(position==='first'){
+    selected=[];
+    for(let i=0;i<rfState.end;i++){
+     const row=rfRowsIn(s,i,i+1).find(m=>!m.hidden&&(!wantedRole||m.role===wantedRole));
+     if(row){selected=[row];break}
+    }
+   }
    for(const m of selected){
     const i=m.roundIndex;
     if(!rfState?.memo.has(i))continue;
