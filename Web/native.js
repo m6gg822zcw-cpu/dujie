@@ -3,7 +3,7 @@ const djPort=window.webkit?.messageHandlers?.dujie;
 const djNative=(kind,args={})=>{if(!djPort)return Promise.reject(Error('此操作需要 iOS 原生环境'));return djPort.postMessage({kind,args})};
 const djRequests=new Map(),djURLs=new Map();
 let djExternal=null,djSecret={},djSaving,djHomeTimer,djLaunchReady=false,djCanSave=false;
-function djFileArray(items){return items.map(x=>new File([djFileDecode64(x.data)],x.name,{type:x.mime||'application/octet-stream'}))}
+function djFileArray(items){return items.map(x=>new File([djFileDecode64(x.data,64*1024*1024)],x.name,{type:x.mime||'application/octet-stream'}))}
 async function djPickFiles(multiple=false,extensions=[]){
  if(!djPort)return new Promise(resolve=>{const f=document.createElement('input');f.type='file';f.multiple=multiple;f.onchange=()=>resolve([...f.files]);f.oncancel=()=>resolve([]);f.click()});
  return djFileArray(await djNative('pick',{multiple,extensions}))

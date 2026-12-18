@@ -67,8 +67,8 @@ function djFileB64(bytes){
  for(let i=0;i<bytes.length;i+=24576)s+=btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
  return s
 }
-function djFileDecode64(s){
- if(typeof s!=='string'||s.length>djFileCap*1.4+128)throw Error('文件过大或内容无效');
+function djFileDecode64(s,cap=djFileCap){
+ if(typeof s!=='string'||s.length>cap*1.4+128)throw Error('文件过大或内容无效');
  let bin;try{bin=atob(s)}catch{throw Error('Base64 内容无效')}
  const bytes=new Uint8Array(bin.length);
  for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);

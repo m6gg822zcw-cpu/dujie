@@ -17,7 +17,7 @@ chmod 755 "$APP/Dujie"
 plutil -lint "$APP/Info.plist"
 file "$APP/Dujie"
 xcrun vtool -show-build "$APP/Dujie"
-lipo -verify_arch arm64 "$APP/Dujie"
+lipo "$APP/Dujie" -verify_arch arm64
 if codesign -d "$APP" >/dev/null 2>&1; then echo 'Unexpected signature'; exit 1; fi
 cd "$OUT"
 zip -q -X -r Dujie-4.0.0-unsigned.ipa Payload
