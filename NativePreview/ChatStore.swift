@@ -32,6 +32,12 @@ private struct Record: Codable {
     var checkpoint: ThreadTape?
 }
 
+private struct RestoredChats {
+    var meta = ChatIndex()
+    var tapes = [ChatKey:ThreadTape]()
+    var bookmarks = [ChatKey:ThreadTape]()
+    var damaged = Set<ChatKey>()
+}
 private final class ChatFiles {
     let directory: URL
     let queue = DispatchQueue(label:"app.dujie.chunting.conversations",qos:.utility)
@@ -39,9 +45,27 @@ private final class ChatFiles {
         directory = path
         try? FileManager.default.createDirectory(at:path, withIntermediateDirectories:true)
     }
-    func read<T:Decodable>(_ type:T.Type, name:String) -> T? {
-        guard let data = try? Data(contentsOf:directory.appendingPathComponent(name)) else { return nil }
-        return try? PropertyListDecoder().decode(type,from:data)
+    func readAll() throws -> RestoredChats {
+        var result=RestoredChats()
+        let names=try FileManager.default.contentsOfDirectory(atPath:directory.path)
+        let decoder=PropertyListDecoder()
+        if names.contains("index.plist") {
+            let metadata=try Data(contentsOf:directory.appendingPathComponent("index.plist"))
+            result.meta=try decoder.decode(ChatIndex.self,from:metadata)
+        }
+        for name in names where name.hasSuffix(".thread") {
+            let parts=name.split(separator:".")
+            guard parts.count==3,let w=Int(parts[0]),let p=Int(parts[1]) else {continue}
+            let k=ChatKey(world:w,person:p)
+            if result.meta.hidden.contains(k) { continue }
+            do {
+                let data=try Data(contentsOf:directory.appendingPathComponent(name))
+                let record=try decoder.decode(Record.self,from:data)
+                result.tapes[k]=record.tape
+                result.bookmarks[k]=record.checkpoint
+            } catch { result.damaged.insert(k) }
+        }
+        return result
     }
     func write<T:Encodable>(_ value:T, name:String, failure:@escaping @MainActor () -> Void) {
         let file=directory.appendingPathComponent(name)
@@ -60,7 +84,37 @@ private final class ChatFiles {
 }
 
 @MainActor final class ChatLive:ObservableObject {
-    @Published var partial = ""
+    fileprivate var partial = ""
+    @Published var rendered=[DialoguePiece]()
+    @Published var revision=0
+    private var renderJob:Task<Void,Never>?
+    func feed(_ text:String,cast:[Person]) {
+        partial += text
+        guard renderJob==nil else {return}
+        let generation=token
+        renderJob=Task { @MainActor [weak self] in
+            guard let self else {return}
+            while self.token==generation && !Task.isCancelled {
+                let raw=self.partial
+                let activeActor=self.actor
+                let batch=await Task.detached(priority:.userInitiated) {
+                    RoleText.display(raw,actor:activeActor,cast:cast)
+                }.value
+                guard self.token==generation,!Task.isCancelled else {return}
+                self.rendered=batch
+                self.revision += 1
+                try? await Task.sleep(nanoseconds:55_000_000)
+                if raw.utf8.count==self.partial.utf8.count {break}
+            }
+            if self.token==generation { self.renderJob=nil }
+        }
+    }
+    func clear() {
+        renderJob?.cancel()
+        renderJob=nil
+        rendered=[]
+        partial=""
+    }
     @Published var running = false
     @Published var error = ""
     var token = UUID()
@@ -73,7 +127,7 @@ private final class ChatFiles {
 @MainActor final class ChatArchive: ObservableObject {
     static let shared = ChatArchive()
     private let files: ChatFiles
-    @Published private var index: ChatIndex
+    @Published private var index = ChatIndex()
     @Published private(set) var threads = [ChatKey:ThreadTape]()
     @Published private(set) var bookmarks = [ChatKey:ThreadTape]()
     @Published private(set) var busy = Set<ChatKey>()
@@ -87,19 +141,16 @@ private final class ChatFiles {
         let base = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         let storage = ChatFiles(at:folder ?? base.appendingPathComponent("Chats-v1",isDirectory:true))
         files=storage
-        let meta=storage.read(ChatIndex.self,name:"index.plist") ?? ChatIndex()
-        index=meta
-        // One file per room. A draft never causes history to be re-encoded.
-        for name in (try? FileManager.default.contentsOfDirectory(atPath:storage.directory.path)) ?? [] where name.hasSuffix(".thread") {
-            let parts=name.split(separator:".")
-            guard parts.count == 3,let w=Int(parts[0]),let p=Int(parts[1]) else {continue}
-            let k=ChatKey(world:w,person:p)
-            if meta.hidden.contains(k) { continue }
-            if let record=storage.read(Record.self,name:name) {
-                threads[k]=record.tape
-                bookmarks[k]=record.checkpoint
-            }
-        }
+    }
+    private(set) var damaged=Set<ChatKey>()
+    var requestedCheckpoint:ChatKey?
+    func load() async throws {
+        let storage=files
+        let saved=try await Task.detached(priority:.userInitiated) { try storage.readAll() }.value
+        index=saved.meta
+        threads=saved.tapes
+        bookmarks=saved.bookmarks
+        damaged=saved.damaged
     }
     func session(_ key:ChatKey) -> ChatLive {
         if let existing=sessions[key] { return existing }
@@ -143,7 +194,7 @@ private final class ChatFiles {
         else { index.pinned.insert(key) }
         changed()
     }
-    func erase(_ key:ChatKey) {
+    func erase(_ key:ChatKey,app:Studio) {
         if let live=sessions.removeValue(forKey:key) {
             live.token=UUID()
             live.writing?.cancel()
@@ -157,7 +208,14 @@ private final class ChatFiles {
         index.notes[key]=nil
         index.lastVisited[key]=nil
         index.speakers[key]=nil
-        if index.saved[key.world]==key { index.saved[key.world]=nil }
+        let world=key.world
+        let fallback:Int? = app.worlds.indices.contains(world) ? app.worlds[world].members.first : nil
+        let owner:Int? = index.saved[world]?.person ?? fallback
+        if owner==key.person {
+            app.saves.removeAll{$0==world}
+            index.saved[world]=nil
+        }
+        damaged.remove(key)
         bookmarks[key]=nil
         threads[key]=nil
         files.delete(key)
@@ -176,11 +234,13 @@ private final class ChatFiles {
     func resume(_ world:Int,app:Studio,checkpoint:Bool=true) {
         guard app.worlds.indices.contains(world) else { return }
         let last=index.lastVisited.filter { $0.key.world==world && !index.hidden.contains($0.key) }.max { $0.value<$1.value }?.key
-        let key=(checkpoint ? index.saved[world] : nil) ?? last
+        let key=checkpoint ? index.saved[world] : last
+        requestedCheckpoint=checkpoint ? key : nil
         let person=key?.person ?? app.worlds[world].members.first ?? 0
         app.talk(world:world,person:person)
     }
     func replace(_ key:ChatKey,with tape:ThreadTape) {
+        guard !damaged.contains(key) else { return }
         if index.hidden.contains(key) { index.hidden.remove(key);changed() }
         threads[key]=tape
         files.write(Record(tape:tape,checkpoint:bookmarks[key]),name:key.id+".thread"){[weak self] in self?.storageFailure=true}
@@ -189,13 +249,14 @@ private final class ChatFiles {
         max(index.lastVisited[key] ?? .distantPast,threads[key]?.updated ?? .distantPast)
     }
     func preview(_ k:ChatKey) -> String {
+        if damaged.contains(k) {return "暂时无法读取这段会话"}
         if !draft(k).isEmpty { return "草稿 · "+String(draft(k).prefix(90)) }
         if busy.contains(k) { return "正在回复…" }
         if let last=threads[k]?.pieces.last { return last.speaker == -3 ? "［场景图］" : String(last.text.prefix(100)) }
         return openingHints[k.world % 4]
     }
     func list(_ app:Studio,query:String) -> [ChatKey] {
-        var keys=Set(threads.keys)
+        var keys=Set(threads.keys).union(damaged)
         for i in app.worlds.indices.prefix(4) {
             keys.insert(ChatKey(world:i,person:app.worlds[i].members.first ?? i))
         }
@@ -223,7 +284,7 @@ private final class ChatFiles {
         live.token=token
         live.actor=actor
         live.error=""
-        live.partial=""
+        live.clear()
         live.running=true
         live.retry=history
         busy.insert(key)
@@ -250,7 +311,7 @@ private final class ChatFiles {
                     guard let request=try ModelHub.shared.request(actor:actor,messages:messages,streaming:stream) else { throw URLError(.badURL) }
                     try await RoleTransport.send(request,streaming:stream) { delta in
                         guard live.token==token,!Task.isCancelled else {return}
-                        live.partial += delta
+                        live.feed(delta,cast:app.cast)
                     }
                 } else {
                     try await Task.sleep(nanoseconds:280_000_000)
@@ -258,10 +319,10 @@ private final class ChatFiles {
                         for c in line {
                             try Task.checkCancellation()
                             guard live.token==token else {return}
-                            live.partial.append(c)
+                            live.feed(String(c),cast:app.cast)
                             try await Task.sleep(nanoseconds:53_000_000)
                         }
-                    } else { live.partial=line }
+                    } else { live.feed(line,cast:app.cast) }
                 }
                 try Task.checkCancellation()
                 guard live.token==token else {return}
@@ -293,7 +354,7 @@ private final class ChatFiles {
         }
         live.error=problem ?? (pieces.isEmpty && !stopped ? "没有收到可显示的正文，请检查接口或重新生成。" : "")
         live.running=false
-        live.partial=""
+        live.clear()
         busy.remove(key)
     }
     #if PREVIEW_CAPTURE

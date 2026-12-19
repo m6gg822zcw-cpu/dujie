@@ -143,7 +143,7 @@ struct ConversationsView: View {
         }
         .sheet(isPresented:$create) { chooseRoom }
         .alert("移除这段会话？", isPresented:Binding(get:{deletion != nil},set:{if !$0 { deletion=nil }}),presenting:deletion) { k in
-            Button("移除",role:.destructive) { archive.erase(k) }
+            Button("移除",role:.destructive) { archive.erase(k,app:app) }
             Button("取消",role:.cancel){}
         } message: { _ in Text("会话、草稿、随行笺和该会话的存档将被清除。角色和世界仍会保留。") }
     }
@@ -213,6 +213,8 @@ struct RoomView:View {
     @State private var showClues = false
     @State private var openClues = false
     @State private var note = ""
+    @State private var following=true
+    @State private var loadCheckpoint=false
 
     private var key:ChatKey { ChatKey(world:room.world,person:room.person) }
     private var index:Int { room.world % 4 }
@@ -223,7 +225,15 @@ struct RoomView:View {
     var body:some View {
         Group {
             if app.worlds.indices.contains(room.world), app.cast.indices.contains(room.person) {
-                scene
+                if archive.damaged.contains(key) {
+                    ContentUnavailableView {
+                        Label("会话无法读取",systemImage:"exclamationmark.bubble")
+                    } description: { Text("已保留原文件。请重新启动后重试。") }
+                    actions: {
+                        Button("其他会话",action:onSidebar)
+                        Button("返回"){dismiss()}
+                    }
+                } else { scene }
             } else {
                 Button("返回") { dismiss() }
             }
@@ -247,8 +257,26 @@ struct RoomView:View {
         }
         .foregroundStyle(Color.white)
         .environment(\.colorScheme,.dark)
-        .onAppear { prepare() }
-        .onChange(of:draft) { _,v in archive.draft(key,v) }
+        .onAppear {
+            prepare()
+            if let saved=archive.requestedCheckpoint {
+                archive.requestedCheckpoint=nil
+                if key==saved,!running,let record=archive.bookmarks[key],record.pieces.last?.id != tape.pieces.last?.id {
+                    loadCheckpoint=true
+                }
+            }
+        }
+        .confirmationDialog("要回到保存时的剧情吗？",isPresented:$loadCheckpoint,titleVisibility:.visible) {
+            Button("回到存档并替换当前进度",role:.destructive) {
+                if !running,let record=archive.bookmarks[key] {
+                    archive.replace(key,with:record)
+                    live.retry=nil;live.error="";following=true
+                    toast="已返回存档"
+                }
+            }
+            Button("保留最新进度",role:.cancel){}
+        }
+
         .onChange(of:archive.storageFailure) { _,failed in if failed {toast="无法保存到本机，请检查可用空间"} }
         .sheet(item:$panel) { p in panelContent(p) }
         .overlay(alignment:.top) {
@@ -291,10 +319,9 @@ struct RoomView:View {
             Button { panel = .cast } label: { topIcon("person.2") }.accessibilityLabel("切换说话人")
             Menu {
                 Button { save() } label: { Label("保存进度",systemImage:"bookmark") }.disabled(running)
-                if let checkpoint = archive.bookmarks[key] {
+                if archive.bookmarks[key] != nil {
                     Button {
-                        archive.replace(key,with:checkpoint)
-                        live.retry=nil; toast="已返回存档"
+                        loadCheckpoint=true
                     } label: { Label("返回上次存档",systemImage:"clock.arrow.circlepath") }.disabled(running)
                 }
                 Button { panel = .style } label: { Label("阅读设置",systemImage:"textformat.size") }
@@ -335,7 +362,7 @@ struct RoomView:View {
                             }
                         }
                         if running {
-                            let streamed=RoleText.display(live.partial,actor:live.actor,cast:app.cast)
+                            let streamed=live.rendered
                             if streamed.isEmpty { message(DialoguePiece(live.actor,"…")) }
                             else {
                                 ForEach(streamed.indices,id:\.self) { n in message(streamed[n]) }
@@ -357,10 +384,25 @@ struct RoomView:View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(DragGesture(minimumDistance:16).onChanged { gesture in
+                    if gesture.translation.height>16 && running { following=false }
+                })
+                .overlay(alignment:.bottomTrailing) {
+                    if !following {
+                        Button {
+                            following=true
+                            withAnimation(.easeOut(duration:0.2)){ reader.scrollTo("tail",anchor:.bottom) }
+                        } label: {
+                            Image(systemName:"arrow.down").font(.body.weight(.medium))
+                                .frame(width:42,height:42).background(.regularMaterial,in:Circle())
+                        }.accessibilityLabel("回到最新消息").padding(12)
+                    }
+                }
                 .onChange(of:tape.pieces.last?.id) { _,_ in
+                    guard following else {return}
                     withAnimation(.easeOut(duration:0.2)) { reader.scrollTo("tail",anchor:.bottom) }
                 }
-                .onChange(of:live.partial) { _,_ in reader.scrollTo("tail",anchor:.bottom) }
+                .onChange(of:live.revision) { _,_ in if following {reader.scrollTo("tail",anchor:.bottom)} }
                 .onChange(of:frame.size.height) { _,_ in
                     if typing { reader.scrollTo("tail",anchor:.bottom) }
                 }
@@ -441,7 +483,7 @@ struct RoomView:View {
     private var empty:Bool { draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     private var inputArea:some View {
         VStack(spacing:11) {
-            if app.showChoices && !running && !typing && empty {
+            if app.showChoices && room.world<4 && !running && !typing && empty {
                 ScrollView(.horizontal) {
                     HStack(spacing:8) {
                         ForEach(quickReplies[index],id:\.self) { option in
@@ -459,7 +501,7 @@ struct RoomView:View {
                 Button { panel = .style } label: {
                     topIcon("textformat.size")
                 }.padding(.bottom,3).accessibilityLabel("阅读设置")
-                TextField("说话或描述动作…",text:$draft,axis:.vertical)
+                TextField("说话或描述动作…",text:Binding(get:{draft},set:{ draft=$0;archive.draft(key,$0) }),axis:.vertical)
                     .font(.body).lineLimit(1...4).focused($typing)
                     .foregroundStyle(.white).tint(chatAmber)
                     .padding(.horizontal,15).padding(.vertical,12)
@@ -598,7 +640,7 @@ struct RoomView:View {
         let k = index
         let first = room.person
         var pieces = [DialoguePiece]()
-        if room.world<4 {
+        if room.world<4 && app.worlds[room.world].members.first==first {
             pieces.append(DialoguePiece(-1,openingActions[k]))
             pieces.append(DialoguePiece(first,openingLines[k]))
             let user = ["什么动静？","你认得这道封蜡？","这是谁的命灯？","我想听听这把剑的故事。"][k]
@@ -642,6 +684,7 @@ struct RoomView:View {
         current.takes += 1
         draft=""
         typing=false
+        following=true
         archive.draft(key,"")
         current.turns.append(["role":"user","content":input])
         live.alternate=0

@@ -13,7 +13,7 @@ private struct LocalExtension {
 private final class ProfileSession: ObservableObject {
     static let shared = ProfileSession()
     @Published var extensions: [LocalExtension] = [
-        .init(detail: "为当前回复绘制插画", symbol: "paintbrush.pointed.fill", rights: ["读取所选消息", "访问绘图服务", "写入图库"], grants: [1,0,0]),
+        .init(detail: "为当前对话插入内置场景图", symbol: "paintbrush.pointed.fill", rights: ["读取所选消息", "访问绘图服务", "写入图库"], grants: [1,0,0]),
         .init(detail: "在对话中记录旅途见闻", symbol: "book.closed.fill", rights: ["读取对话", "写入笔记"], grants: [1,1]),
         .init(detail: "整理旧对话，提取关键记忆", symbol: "brain.head.profile", rights: ["读取对话", "更新世界书"], grants: [0,0])
     ]
@@ -437,12 +437,12 @@ private struct ExtensionsPanel: View {
             } header: {
                 Text("已安装")
             } footer: {
-                Text("点插件名称管理权限。演示插件只改变当前预览中的设置。")
+                Text("可预览内置工具的权限设置。此版暂未接入第三方插件。")
             }
             Section {
                 Button {
                     app.open(.imports)
-                } label: { Label("导入 Tavo 插件", systemImage: "square.and.arrow.down") }
+                } label: { Label("导入角色、世界与预设", systemImage: "square.and.arrow.down") }
             }
         }.settingsPage("插件与权限")
             .sheet(item: $editing) { selection in
@@ -613,129 +613,137 @@ private struct AboutPanel: View {
 
 private struct ImportPanel: View {
     @EnvironmentObject var app: Studio
-    @ObservedObject private var data = ProfileSession.shared
     @State private var pickFile = false
-    @State private var fileName = ""
-    @State private var kind = 0
-    @State private var selectedName = ""
-    @State private var showSheet = false
+    @State private var loading = false
     @State private var error = ""
-    private let kinds = ["角色卡", "世界", "世界书", "预设", "正则脚本", "Tavo 插件"]
-    private let names = ["白芷", "江南烟雨", "山海拾遗", "灯下闲谈", "折叠注解", "听风铃"]
-    private let icons = ["person.crop.circle", "mountain.2", "book", "slider.horizontal.3", "chevron.left.forwardslash.chevron.right", "puzzlepiece.extension"]
-    private let exts = ["PNG", "JSON", "JSON", "JSON", "JSON", "TPG"]
-    private let roleBio = "隐居竹林的药师，随身带着一卷没有落款的古老药方。"
-    private let intro = "雨落长街，桥下泊着一艘旧船。船头的人递给你一封迟到了十年的信。"
-    private func select(_ i: Int) {
-        kind = i
-        fileName = names[i] + "." + exts[i].lowercased()
-        selectedName = names[i]
-        showSheet = true
-    }
-    private func choose(_ url: URL) {
-        let ext = url.pathExtension.lowercased()
-        guard ["png","json","txt","zip","thm","tpg","tavo","js"].contains(ext) else {
-            error = "请选择角色卡、世界书、预设或插件文件。"
-            return
-        }
-        fileName = url.lastPathComponent
-        selectedName = url.deletingPathExtension().lastPathComponent
-        kind = ext == "tpg" ? 5 : ext == "js" ? 4 : ext == "txt" ? 1 : 0
-        showSheet = true
-    }
-    private func importDemo() {
-        let title = selectedName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
-        switch kind {
-        case 0:
-            app.cast.append(Person(name: title, title: "竹林药师", bio: roleBio, art: "cast3"))
-        case 1:
-            app.worlds.append(World(name: title, category: "江湖奇遇", place: "临河长街", blurb: intro, art: "scene3", members: [0,1], scene: 1))
-        case 3:
-            app.currentPreset = title
-        default: break
-        }
-        data.loadedSamples.insert(fileName)
-        showSheet = false
-        app.notice(kind == 0 || kind == 1 ? "示例已加入典藏" : kind == 3 ? "已切换演示预设" : "已加入预览清单")
-    }
-    @ViewBuilder private var thumbnail: some View {
-        if kind == 0 {
-            Portrait(index: 3, size: 60)
-        } else if kind == 1 {
-            art("scene3").resizable().scaledToFill().frame(width: 82, height: 60).clipShape(RoundedRectangle(cornerRadius: 10))
-        } else {
-            Image(systemName: icons[kind]).font(.title).foregroundStyle(Color.cinnabar).frame(width: 52)
+    @State private var file = ""
+    @State private var batches: [DocumentImport.Batch] = []
+    @State private var selected = 0
+    @State private var target = -1
+    @State private var enabled = false
+    @State private var showing = false
+    @State private var recent: [String] = []
+
+    private func load(_ url: URL) {
+        error = ""
+        loading = true
+        Task { @MainActor in
+            defer { loading = false }
+            do {
+                let parsed = try await Task.detached(priority: .userInitiated) {
+                    try DocumentImport.read(url)
+                }.value
+                file = url.lastPathComponent
+                selected = 0
+                target = app.worlds.indices.contains(app.featured) ? app.featured : -1
+                enabled = false
+                batches = parsed
+                showing = true
+            } catch { self.error = error.localizedDescription }
         }
     }
-    private var review: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 15) {
-                        thumbnail
-                        Text(fileName).font(.headline).lineLimit(2).truncationMode(.middle)
-                    }.padding(.vertical, 5)
-                    Picker("类型", selection: $kind) {
-                        ForEach(kinds.indices, id: \.self) { n in Text(kinds[n]).tag(n) }
-                    }
-                    TextField("名称", text: $selectedName)
-                    if kind <= 1 {
-                        Text(kind == 0 ? roleBio : intro).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                } footer: {
-                    Text("只预览文件名与示例数据，不读取文件内容，不执行脚本。")
+
+    private func append(_ batch: DocumentImport.Batch) {
+        guard let item = batch.items.first else { return }
+        switch batch.kind {
+        case "角色卡":
+            app.cast.append(Person(name:item.title,title:batch.category.isEmpty ? "同行者" : batch.category,bio:item.body,art:"cast\(app.cast.count % 4)"))
+        case "世界":
+            app.worlds.append(World(name:item.title,category:batch.category.isEmpty ? "自建世界" : batch.category,
+                                    place:batch.location.isEmpty ? "初始地点" : batch.location,blurb:item.body,
+                                    art:"scene\(app.worlds.count % 4)",members:[app.cast.indices.contains(app.avatar) ? app.avatar : 0],scene:1))
+        default:
+            guard let kind = ArchiveKind(rawValue:batch.kind) else { return }
+            let store = ArchiveStore.shared
+            if store.saveFailed {
+                showing = false
+                error = "典藏暂时无法存储，请检查本机空间后再试。"
+                return
+            }
+            var rows = batch.items
+            for i in rows.indices {
+                rows[i].world = target
+                rows[i].active = enabled && rows[i].active && kind != .regex
+            }
+            store.replace(kind, store.items(kind) + rows)
+        }
+        recent.insert("\(file) · \(batch.kind) \(batch.items.count)", at:0)
+        showing = false
+        app.notice("已将 \(batch.items.count) 项加入典藏")
+    }
+
+    private func review(_ batch: DocumentImport.Batch) -> some View {
+        let archive = ArchiveKind(rawValue:batch.kind)
+        return Form {
+            Section {
+                Text(file).font(.headline).lineLimit(2).truncationMode(.middle)
+                Picker("导入类型", selection:$selected) {
+                    ForEach(batches.indices,id:\.self) { n in Text(batches[n].kind).tag(n) }
                 }
-                Button {
-                    importDemo()
-                } label: {
-                    Text(kind <= 1 ? "加入示例到典藏" : (kind == 3 ? "设为演示预设" : "加入预览清单"))
-                        .frame(maxWidth: .infinity).font(.headline)
-                }.disabled(selectedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }.settingsPage("导入预览")
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { showSheet = false } } }
-        }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
-    }
-    private func sampleRow(_ i: Int) -> some View {
-        Button {
-            select(i)
-        } label: {
-            HStack {
-                ProfileLabel(title: kinds[i], symbol: icons[i], color: [Color.cinnabar,herb,indigoLeaf][i % 3])
-                Spacer()
-                Text(names[i]).foregroundStyle(.secondary).font(.subheadline)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain)
+                if archive != nil {
+                    Picker("适用世界", selection:$target) {
+                        Text("全部世界").tag(-1)
+                        ForEach(app.worlds.indices,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
+                    }
+                    if archive != .regex { Toggle("沿用文件中的启用状态",isOn:$enabled) }
+                }
+            } footer: {
+                if archive == .regex { Text("仅保存正则规则，默认关闭。请在典藏中检查后手动启用。") }
+                else if archive != nil { Text("只追加文本条目，默认关闭。现有内容与模型参数保持不变。") }
+                else { Text("新建独立资料，同名内容会保留。") }
+            }
+            Section {
+                ForEach(batch.items.prefix(12)) { item in
+                    VStack(alignment:.leading,spacing:6) {
+                        Text(item.title).font(.headline).lineLimit(2)
+                        Text(String(item.body.prefix(300))).lineLimit(6).font(.subheadline).foregroundStyle(.secondary)
+                    }.padding(.vertical,4)
+                }
+            } header: { Text("共 \(batch.items.count) 项 · 预览前 \(min(12,batch.items.count)) 项") }
+              footer: { if batch.skipped > 0 { Text("已跳过 \(batch.skipped) 项空内容或不支持的字段。") } }
+        }
+        .settingsPage("确认导入")
+        .toolbar {
+            ToolbarItem(placement:.cancellationAction) { Button("取消") { showing = false } }
+            ToolbarItem(placement:.confirmationAction) { Button("追加导入") { append(batch) } }
+        }
     }
     var body: some View {
         List {
             Section {
-                Button {
-                    pickFile = true
-                } label: {
-                    Label("从「文件」选择", systemImage: "folder").padding(.vertical, 5)
-                }
-                if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(Color.cinnabar) }
-            } footer: { Text("预览版只使用你选中的文件名。也可以点下方的示例体验导入流程。") }
-            Section("示例资料") {
-                ForEach(kinds.indices, id: \.self) { i in sampleRow(i) }
-            }
-            if !data.loadedSamples.isEmpty {
-                Section("预览清单") {
-                    ForEach(data.loadedSamples.sorted(), id: \.self) { name in
-                        Label(name, systemImage: "checkmark.circle").foregroundStyle(herb)
+                Button { pickFile = true } label: {
+                    HStack {
+                        Label("从「文件」选择",systemImage:"folder").padding(.vertical,5)
+                        Spacer()
+                        if loading { ProgressView() }
                     }
+                }.disabled(loading)
+                if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(Color.cinnabar) }
+            } footer: { Text("支持 8 MB 以内的 UTF-8 文本和 JSON。选择后先预览，再确认导入。") }
+            Section("可导入的资料") {
+                ProfileLabel(title:"角色卡 · JSON",symbol:"person.crop.circle",color:.cinnabar)
+                ProfileLabel(title:"世界 · TXT / JSON",symbol:"mountain.2",color:herb)
+                ProfileLabel(title:"世界书 · JSON",symbol:"book",color:indigoLeaf)
+                ProfileLabel(title:"预设提示词 · JSON",symbol:"slider.horizontal.3",color:persimmon)
+                ProfileLabel(title:"正则规则 · JSON",symbol:"chevron.left.forwardslash.chevron.right",color:herb)
+            }
+            if !recent.isEmpty {
+                Section("本次导入") {
+                    ForEach(recent.indices,id:\.self) { i in Label(recent[i],systemImage:"checkmark.circle").font(.subheadline) }
                 }
             }
+            Text("暂不支持 PNG 角色卡与 TPG 插件包。导入过程不会运行脚本。").font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
         }.settingsPage("导入资料")
-            .fileImporter(isPresented: $pickFile, allowedContentTypes: [.item]) { result in
-                error = ""
+            .fileImporter(isPresented:$pickFile,allowedContentTypes:[.item]) { result in
                 switch result {
-                case let .success(url): choose(url)
-                case .failure: error = "未能选取文件，可换用示例预览。"
+                case .success(let url): load(url)
+                case .failure(let problem): error = problem.localizedDescription
                 }
             }
-            .sheet(isPresented: $showSheet) { review }
+            .sheet(isPresented:$showing,onDismiss:{ batches = [] }) {
+                NavigationStack {
+                    if batches.indices.contains(selected) { review(batches[selected]) }
+                }.tint(Color.cinnabar)
+            }
     }
 }

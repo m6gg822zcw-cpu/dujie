@@ -105,6 +105,7 @@ final class Studio: ObservableObject {
         #if PREVIEW_CAPTURE
         try StudioLibrary.verifyRoundTrip()
         #endif
+        try await ChatArchive.shared.load()
         snapshot?.restore(self)
         multi = ModelHub.shared.multi
         savingEnabled = true
