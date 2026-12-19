@@ -55,6 +55,7 @@ final class Studio: ObservableObject {
     @Published var paths = Array(repeating:[Route](),count:4)
     @Published var room:StoryRoom?
     @Published var tab = 0
+    @Published var libraryTab = 0
     @Published var creator = false
     @Published var creation = 0
     @Published var featured = 0
@@ -124,7 +125,7 @@ struct ChuntingShell:View {
             stack(2) { CollectionView() }.tabItem{Label("典藏",systemImage:"books.vertical")}.tag(2)
             stack(3) { ProfileView() }.tabItem{Label("我的",systemImage:"person.crop.circle")}.tag(3)
         }
-        .tint(.cinnabar)
+        .tint(Color.cinnabar)
         .sensoryFeedback(.selection,trigger:app.tab)
         .overlay(alignment:.top){
             if !app.message.isEmpty {
@@ -136,7 +137,7 @@ struct ChuntingShell:View {
         }
         .fullScreenCover(item:$app.room){ room in ChatView(room:room).environmentObject(app) }
         .sheet(isPresented:$app.creator) {
-            NewJourney().environmentObject(app).tint(.cinnabar)
+            NewJourney().environmentObject(app).tint(Color.cinnabar)
         }
         .preferredColorScheme(app.appearance == 1 ? .light : (app.appearance == 2 ? .dark : nil))
     }

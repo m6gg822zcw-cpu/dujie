@@ -113,7 +113,7 @@ struct NewJourney:View {
                             Button {commit(n)}label:{
                                 Text(n == 0 ? "开始穿越" : "保存到典藏")
                                     .font(.body.weight(.semibold)).frame(maxWidth:.infinity).frame(height:40)
-                            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(.cinnabar)
+                            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(Color.cinnabar)
                                 .disabled(n != 0 && nickname.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                                 .padding(.horizontal,20).padding(.vertical,8).background(.bar)
                         }
@@ -122,6 +122,11 @@ struct NewJourney:View {
         .presentationDragIndicator(.visible)
         .presentationDetents([.height(361),.large],selection:$detent)
         .onAppear{ id=app.featured;member=app.worlds[id].members.first ?? 0 }
+        #if PREVIEW_CAPTURE
+        .onChange(of:app.creation){ _,n in
+            if n > 0 { detent = .large;path=[n-1] }
+        }
+        #endif
         .onChange(of:path){ _,v in if v.isEmpty{detent = .height(361)} }
     }
     @ViewBuilder private var launchControls:some View {

@@ -94,6 +94,10 @@ private enum NativeDemoCapture {
             await pause(1000)
             app.make()
             try await save("create", in: destination, settle: 1350)
+            for (n, stem) in ["launch","worldnew","personnew"].enumerated() {
+                app.creation = n + 1
+                try await save(stem,in:destination,settle:1250)
+            }
             app.creator = false
             await pause(1050)
 
@@ -101,7 +105,13 @@ private enum NativeDemoCapture {
             try await save("conversations", in: destination)
             navigate(app, at: 2, route: nil)
             try await save("collection", in: destination)
+            app.libraryTab = 1
+            try await save("worlds",in:destination)
+            app.libraryTab = 2
+            try await save("settings",in:destination)
             let collection: [(String, Route)] = [
+                ("world1", .world(1)), ("world2", .world(2)), ("world3", .world(3)),
+                ("person1", .person(1)), ("person2", .person(2)), ("person3", .person(3)),
                 ("world", .world(0)), ("person", .person(0)), ("gallery", .gallery),
                 ("people", .people), ("book", .book), ("presets", .presets),
                 ("regex", .regex), ("memory", .memory)

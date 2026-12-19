@@ -228,7 +228,7 @@ struct SpringHome: View {
                     }.contentShape(Rectangle())
                 }.buttonStyle(InkPress()).padding(.horizontal,20)
             }else {
-                Button("开始一段新旅途"){app.make()}.foregroundStyle(.cinnabar)
+                Button("开始一段新旅途"){app.make()}.foregroundStyle(Color.cinnabar)
             }
         }
     }

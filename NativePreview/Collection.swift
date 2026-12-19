@@ -101,7 +101,7 @@ private final class ArchiveStore: ObservableObject {
 
 struct CollectionView: View {
     @EnvironmentObject var app: Studio
-    @State private var tab = 0
+    private var tab:Int {app.libraryTab}
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -117,7 +117,7 @@ struct CollectionView: View {
             }
             .foregroundStyle(Color.ink)
             .padding(.horizontal, 20).padding(.top, 8)
-            Picker("典藏分类", selection: $tab) {
+            Picker("典藏分类", selection: $app.libraryTab) {
                 Text("角色").tag(0)
                 Text("世界").tag(1)
                 Text("设定").tag(2)
