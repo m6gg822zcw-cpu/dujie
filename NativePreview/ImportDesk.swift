@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 import UIKit
 import UniformTypeIdentifiers
 
@@ -43,6 +44,7 @@ struct SpringDocumentPicker: UIViewControllerRepresentable {
     @Published private(set) var saved=""
     @Published private(set) var installedID:String?
     @Published var selected=0
+    @Published var link = -1
     @Published var target = -1
     @Published var enabled=false
     @Published var localFiles=[URL]()
@@ -57,6 +59,7 @@ struct SpringDocumentPicker: UIViewControllerRepresentable {
         reader?.cancel()
         reader=nil
         selected=0
+        link = -1
         batches=[]
         error=""
         file=""
@@ -145,30 +148,71 @@ struct SpringDocumentPicker: UIViewControllerRepresentable {
             self.error=error.localizedDescription
         }
     }
+    private var legacyRows:[ArchiveItem] {
+        guard let batch=current,batch.kind=="预设",batch.items.first?.presetID != nil else {return []}
+        let candidates=ArchiveStore.shared.prompts.filter{$0.world==target && $0.importID == nil && $0.presetID==nil}
+        let grouped=Dictionary(grouping:candidates,by:\.group)
+        let hit=grouped.values.filter { set in
+            set.count==batch.items.count && zip(set,batch.items).allSatisfy{ pair in
+                pair.0.body==pair.1.body && pair.0.role==pair.1.role && pair.0.title==pair.1.title
+            }
+        }
+        return hit.count==1 ? (hit.first ?? []) : []
+    }
+    var legacyMatch:Bool {!legacyRows.isEmpty}
     func append(_ app:Studio) {
         guard let batch=current,let item=batch.items.first,!loading else {return}
-        switch batch.kind {
-        case "角色卡":
-            app.cast.append(Person(name:item.title,title:batch.category.isEmpty ? "同行者":batch.category,bio:item.body,art:"cast\(app.cast.count % 4)"))
-            app.flushLibrary()
-        case "世界":
-            app.worlds.append(World(name:item.title,category:batch.category.isEmpty ? "自建世界":batch.category,
-                                    place:batch.location.isEmpty ? "初始地点":batch.location,blurb:item.body,
-                                    art:"scene\(app.worlds.count % 4)",members:[app.cast.indices.contains(app.avatar) ? app.avatar:0],scene:1))
-            app.flushLibrary()
-        default:
-            guard let kind=ArchiveKind(rawValue:batch.kind) else {error="不支持的资料类别";return}
-            let store=ArchiveStore.shared
-            guard !store.saveFailed else {error="典藏暂时无法保存，请检查本机空间。";return}
-            var rows=batch.items
-            for i in rows.indices {
-                rows[i].world=target
-                rows[i].active=enabled && rows[i].active && kind != .regex
-            }
-            store.replace(kind,store.items(kind)+rows)
-        }
-        let message="已加入典藏 · \(batch.kind) \(batch.items.count) 项"
         let title=batch.source.isEmpty ? file:batch.source
+        var message="已加入典藏 · \(batch.kind) \(batch.items.count) 项"
+        do {
+            switch batch.kind {
+            case "角色卡":
+                let id=app.cast.count,bind=app.worldIDs.contains(link)
+                app.cast.append(Person(name:item.title,title:batch.category.isEmpty ? "同行者":batch.category,bio:item.body,art:"cast\(id % 4)",sourceName:title,importedBytes:batch.sourceData,personality:batch.personality,scenario:batch.scenario,examples:batch.examples,greeting:batch.greeting))
+                if bind {app.worlds[link].members.append(id)}
+                do {try app.confirmLibrary()} catch {
+                    if bind {app.worlds[link].members.removeAll{$0==id}}
+                    app.cast.removeLast()
+                    throw error
+                }
+            case "世界":
+                let members=app.personIDs.contains(link) ? [link]:[]
+                app.worlds.append(World(name:item.title,category:batch.category.isEmpty ? "自建世界":batch.category,
+                                    place:batch.location.isEmpty ? "初始地点":batch.location,blurb:item.body,
+                                    art:"scene\(app.worlds.count % 4)",members:members,scene:1,sourceName:title,importedBytes:batch.sourceData))
+                do {try app.confirmLibrary()} catch {app.worlds.removeLast();throw error}
+            default:
+                guard let kind=ArchiveKind(rawValue:batch.kind) else {throw ModelProblem("不支持的资料类别")}
+                let store=ArchiveStore.shared
+                let before=store.items(kind)
+                let digest=item.presetID ?? batch.sourceData.map{SHA256.hash(data:$0).map{String(format:"%02x",$0)}.joined()}
+                let duplicate=before.contains { row in
+                    row.world==target && ((digest != nil && row.sourceDigest==digest) || (item.presetID != nil && row.presetID==item.presetID))
+                }
+                if duplicate {message="已导入过这份\(batch.kind)，保留现有修改";break}
+                let origin=UUID().uuidString
+                var rows=batch.items
+                for i in rows.indices {
+                    rows[i].world=target
+                    rows[i].importID=origin
+                    rows[i].sourceDigest=digest
+                    rows[i].sourceName=title
+                    rows[i].active=enabled && rows[i].active && kind != .regex
+                }
+                if rows.first?.presetPlan?.source==nil {rows[0].importedBytes=batch.sourceData}
+                let legacy=legacyRows
+                if !legacy.isEmpty {
+                    try store.discard(kind,ids:Set(legacy.map(\.id)),name:"升级前 · "+title,replacing:rows)
+                } else {
+                    store.replace(kind,before+rows)
+                    do {try store.commitArchive()} catch {store.replace(kind,before);throw error}
+                }
+                if enabled,let id=item.presetID {
+                    Compendium.selectWorldPreset(id,world:target)
+                    app.currentPreset=item.presetTitle ?? title
+                }
+            }
+        } catch {self.error="保存失败，未完成导入。\n"+error.localizedDescription;return}
         var remaining=batches
         remaining.remove(at:selected)
         let parent=file

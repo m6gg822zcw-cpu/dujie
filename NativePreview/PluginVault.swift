@@ -4,12 +4,31 @@ import CryptoKit
 
 // An install gets a new random directory. Only the small, atomically replaced
 // receipt points at it. A manifest ID is never used as a path component.
+private struct PluginSummary: Codable {
+    var name:String, version:String, author:String, summary:String, spec:Int, permissions:[String]
+    init(_ p:PluginPackage) {
+        name=p.name;version=p.version;author=p.author;summary=p.summary;spec=p.spec;permissions=p.permissions
+    }
+    func placeholder(_ id:String) -> PluginPackage {
+        PluginPackage(id:id,name:name,version:version,author:author,summary:summary,spec:spec,permissions:permissions,actions:[],fragments:[],schema:[],defaults:[:],manifest:[:],translations:[:],entries:[],files:[:],raw:Data())
+    }
+}
 private struct VaultReceipt: Codable {
     let id: String
     let generation: UUID
     let digest: Data
     var enabled = false
     var permissions = Set<String>()
+    var summary: PluginSummary?
+    var controls: [String:String]?
+    func expand(in root:URL) throws -> PluginPackage {
+        let file = directory(in:root).appendingPathComponent("plugin.tpg")
+        let bytes = try Data(contentsOf:file,options:.mappedIfSafe)
+        guard bytes.count<=32*1024*1024,Data(SHA256.hash(data:bytes))==digest else {throw ModelProblem("插件内容已变化")}
+        let result=try PluginPackage.parse(bytes)
+        guard result.id==id else {throw ModelProblem("插件标识不一致")}
+        return result
+    }
 
     func index(in root: URL) -> URL {
         let key = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -45,10 +64,16 @@ private struct VaultSnapshot {
                       !snapshot.receipts.values.contains(where: { $0.generation == receipt.generation }),
                       let length = try archive.resourceValues(forKeys:[.fileSizeKey]).fileSize,
                       length <= 32 * 1024 * 1024 else { throw ModelProblem("插件记录异常") }
-                let bytes = try Data(contentsOf:archive,options:.mappedIfSafe)
-                guard Data(SHA256.hash(data:bytes)) == receipt.digest else { throw ModelProblem("插件内容已变化") }
-                let package = try PluginPackage.parse(bytes)
-                guard package.id == receipt.id else { throw ModelProblem("插件标识不一致") }
+                let package: PluginPackage
+                if let summary=receipt.summary,!receipt.enabled {
+                    package=summary.placeholder(receipt.id)
+                } else {
+                    package=try receipt.expand(in:root)
+                    if receipt.summary==nil {
+                        receipt.summary=PluginSummary(package)
+                        try? receipt.save(in:root)
+                    }
+                }
                 receipt.permissions.formIntersection(package.permissions)
                 var state = [String:[String:Any]]()
                 for (key,limit) in VaultReceipt.limits {
@@ -114,12 +139,22 @@ private struct VaultSnapshot {
         let folder = root
         let bytes = package.raw
         guard !bytes.isEmpty, bytes.count <= 32 * 1024 * 1024 else { throw ModelProblem("插件包为空或超过 32 MB。") }
+        let old=receipts[id]
         let entry = try await Task.detached(priority:.userInitiated) {
-            let receipt = VaultReceipt(id:id,generation:UUID(),digest:Data(SHA256.hash(data:bytes)))
+            var receipt = VaultReceipt(id:id,generation:UUID(),digest:Data(SHA256.hash(data:bytes)))
+            receipt.summary=PluginSummary(package)
             let path = receipt.directory(in:folder)
             try FileManager.default.createDirectory(at:path,withIntermediateDirectories:false)
             do {
                 try bytes.write(to:path.appendingPathComponent("plugin.tpg"),options:[.atomic,.completeFileProtection])
+                if let old {
+                    let fm=FileManager.default
+                    let source=old.directory(in:folder)
+                    for name in VaultReceipt.limits.keys.map({$0+".json"})+["media"] {
+                        let url=source.appendingPathComponent(name)
+                        if fm.fileExists(atPath:url.path) {try fm.copyItem(at:url,to:path.appendingPathComponent(name))}
+                    }
+                }
                 return receipt
             } catch {
                 try? FileManager.default.removeItem(at:path)
@@ -134,7 +169,7 @@ private struct VaultSnapshot {
             throw ModelProblem("未能保存安装记录，原插件未改动。")
         }
         let previous = receipts[id]
-        data[id] = [:]
+        if previous==nil {data[id] = [:]}
         receipts[id] = entry
         var list = packages.filter { $0.id != id }
         list.append(package)
@@ -142,6 +177,30 @@ private struct VaultSnapshot {
         if let previous { discard(previous) }
     }
 
+    func hydrate(_ id:String) async throws {
+        guard packages.first(where:{$0.id==id})?.raw.isEmpty == true else {return}
+        let entry=try editable(id)
+        let base=root
+        let full=try await Task.detached(priority:.userInitiated){ try entry.expand(in:base) }.value
+        guard revision(id)==entry.generation,let i=packages.firstIndex(where:{$0.id==id}) else {return}
+        packages[i]=full
+    }
+    func control(_ id:String,_ key:String)->String {receipts[id]?.controls?[key] ?? ""}
+    func control(_ id:String,_ key:String,_ value:String)throws {
+        var entry=try editable(id)
+        var controls=entry.controls ?? [:]
+        controls[key]=String(value.prefix(2048))
+        entry.controls=controls
+        try entry.save(in:root)
+        receipts[id]=entry
+    }
+    func media(_ id:String, path:String) throws ->URL {
+        let entry=try editable(id)
+        let base=entry.directory(in:root).appendingPathComponent("media",isDirectory:true)
+        try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true)
+        let digest=SHA256.hash(data:Data(path.utf8)).map{String(format:"%02x",$0)}.joined()
+        return base.appendingPathComponent(digest)
+    }
     private func discard(_ receipt: VaultReceipt) {
         do { try FileManager.default.removeItem(at:receipt.directory(in:root)) }
         catch { self.error = "旧插件文件清理失败。该文件已与所有插件隔离。" }
@@ -163,6 +222,9 @@ private struct VaultSnapshot {
     func isEnabled(_ id: String) -> Bool { receipts[id]?.enabled == true }
     func enable(_ id: String, _ on: Bool) throws {
         var entry = try editable(id)
+        if on,packages.first(where:{$0.id==id})?.raw.isEmpty==true {
+            throw ModelProblem("正在校验插件，请稍后重试。")
+        }
         entry.enabled = on
         try entry.save(in:root)
         receipts[id] = entry

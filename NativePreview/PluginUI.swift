@@ -54,7 +54,7 @@ struct PluginListSection: View {
 private struct PluginPermission: View {
     let key: String
     static func available(_ key: String) -> Bool {
-        ["message", "chat", "character", "variable", "file"].contains(key)
+        ["message", "chat", "character", "variable", "file","network","generate","preset","input","lorebook","regex"].contains(key)
     }
     private var title: String {
         switch key {
@@ -75,7 +75,13 @@ private struct PluginPermission: View {
     }
     private var detail: String {
         switch key {
-        case "message": return "只读当前聊天最近 40 轮消息"
+        case "message": return "读取近期消息和选中的原文，写回须另行授权"
+        case "generate": return "可调用已配置的文本接口，可能产生费用"
+        case "network": return "只允许下方指定的 HTTPS 主机"
+        case "input": return "读取并处理发出的内容"
+        case "preset": return "允许读取、增加预设并切换当前聊天预设"
+        case "lorebook": return "读取当前世界启用的条目"
+        case "regex": return "读取当前世界启用的脚本"
         case "chat": return "读取当前会话信息"
         case "character": return "读取角色资料和你的身份设定"
         case "variable": return "读写此插件自己的变量"
@@ -115,7 +121,7 @@ struct PluginInstallReview: View {
         Section {
             PluginHeading(package: package)
             if let old = vault.packages.first(where: { $0.id == package.id }) {
-                Label("将替换「\(old.name)」\(old.version)，清除它的配置、授权和全部本地数据。此操作无法撤销。",
+                Label("将替换「\(old.name)」\(old.version)，保留旧版设置和文件，新版需重新授权。请核对来源。",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.medium)).foregroundStyle(Color.cinnabar)
             }
@@ -195,9 +201,14 @@ struct PluginDetail: View {
     var body: some View {
         Form {
             if let package = vault.packages.first(where: { $0.id == id }) {
-                controls(package)
+                if package.raw.isEmpty {
+                    ProgressView("校验插件…")
+                } else {
+                    controls(package)
+                }
                 if !package.permissions.isEmpty { permissions(package) }
-                PluginResources(package: package)
+                PluginCapabilities(id:id)
+                if !package.raw.isEmpty {PluginResources(package: package)}
                 Section {
                     Button("卸载插件", role: .destructive) { confirming = true }
                 }
@@ -208,7 +219,10 @@ struct PluginDetail: View {
         .scrollContentBackground(.hidden).background(Color.paper)
         .navigationTitle("插件详情").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar).toolbar(.hidden, for: .tabBar)
-        .task { await vault.load() }
+        .task(id:id) {
+            await vault.load()
+            do {try await vault.hydrate(id)} catch {problem=error.localizedDescription}
+        }
         .fullScreenCover(item: $launch) { item in
             PluginWindow(launch: item).environmentObject(app)
         }
@@ -349,5 +363,44 @@ private struct PluginSettings: View {
         .alert("未能保存配置", isPresented: Binding(get: { !problem.isEmpty }, set: { if !$0 { problem = "" } })) {
             Button("知道了", role: .cancel) {}
         } message: { Text(problem) }
+    }
+}
+
+private struct PluginCapabilities:View {
+    let id:String
+    @ObservedObject private var vault=PluginVault.shared
+    @ObservedObject private var hub=ModelHub.shared
+    @State private var domains=""
+    @State private var problem=""
+    private func save(_ key:String,_ value:String) {
+        do {try vault.control(id,key,value);problem=""} catch {problem=error.localizedDescription}
+    }
+    private func flag(_ key:String)->Binding<Bool> {
+        Binding(get:{vault.control(id,key)=="yes"},set:{save(key,$0 ? "yes":"")})
+    }
+    var body:some View {
+        Section {
+            Toggle("随会话运行入口脚本",isOn:flag("events"))
+            if vault.grants(id).contains("message") {
+                Toggle("消息下方显示插件内容",isOn:flag("inline"))
+                Toggle("允许修改角色消息",isOn:flag("write"))
+            }
+            if vault.grants(id).contains("network") {
+                TextField("允许的域名，如 api.example.org",text:$domains,axis:.vertical)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                Button("保存联网范围"){save("domains",domains)}
+            }
+            if vault.grants(id).contains("generate") && vault.grants(id).contains("file") {
+                Picker("图片生成接口",selection:Binding(get:{vault.control(id,"image")},set:{save("image",$0)})) {
+                    Text("不允许").tag("")
+                    ForEach(hub.settings.links){ link in Text(link.label).tag(link.id.uuidString) }
+                }
+                Text("使用已保存的图片模型和 /images/generations 路径，返回 base64 图片。调用可能产生费用。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if !problem.isEmpty {Text(problem).foregroundStyle(Color.cinnabar)}
+        } header: {Text("运行与回写")} footer:{
+            Text("自动运行会在发送及生成结束时执行插件。联网域名用逗号隔开，只匹配完全相同的 HTTPS 主机。请核对服务费用与数据范围。")
+        }.onAppear {domains=vault.control(id,"domains")}
     }
 }

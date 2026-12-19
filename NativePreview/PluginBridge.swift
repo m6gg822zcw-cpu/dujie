@@ -8,6 +8,12 @@ enum PluginBridge {
   const state = copy(window.__spring || {});
   const permissions = new Set(state.permissions || []);
   const post = message => window.webkit.messageHandlers.spring.postMessage(copy(message));
+  const rpc = async (op,args={}) => {
+    if (!window.webkit?.messageHandlers?.springRPC) throw new Error('插件未连接到春庭');
+    const result = await window.webkit.messageHandlers.springRPC.postMessage(copy({op,...args}));
+    if (result?.problem) throw new Error(result.problem);
+    return result?.value ?? null;
+  };
   const toast = async value => post({op:'toast', text:String(value?.message ?? value?.text ?? value).slice(0,500)});
   const unsupported = feature => async () => { throw new Error('当前版本尚未接入' + feature); };
   const requirePermission = key => {
@@ -27,7 +33,8 @@ enum PluginBridge {
   const locale = state.locale || 'zh-CN';
   const translations = dictionary(state.translations);
   const events = new Map();
-  const canonical = name => name === 'chat:changed' ? 'chat:updated' : name;
+  const canonical = name => ({'chat:changed':'chat:updated','input:before':'input:beforeSend',
+    'input:submit':'input:beforeSend','generation:failed':'generation:error'})[name]||name;
   function on(name, handler) {
     if (!name || typeof handler !== 'function') throw new TypeError('插件事件格式无效');
     name = canonical(name);
@@ -57,7 +64,7 @@ enum PluginBridge {
     onChange: fn => on('i18n:changed',fn)
   };
 
-  // Save whole snapshots, including private virtual files. Never resolve a path on disk.
+  // Native writes update individual keys in the plugin's own namespace.
   const filePrefix = '__spring_file__:';
   const checked = key => {
     if (typeof key !== 'string' || !key || key.startsWith(filePrefix)) throw new TypeError('存储键无效');
@@ -69,15 +76,15 @@ enum PluginBridge {
     if (chatId == null) throw new Error('请先选择会话');
     return JSON.stringify([name,chatId]);
   };
-  function update(key,map,k,value) {
+  async function update(key,map,k,value) {
     const next = dictionary(map);
     if (value === undefined) delete next[k];
     else next[k] = copy(value);
-    if (JSON.stringify(next[k]) === JSON.stringify(map[k])) return;
+    if (!state.rpc && JSON.stringify(next[k]) === JSON.stringify(map[k])) return;
     const limits = {storage:4096,variables:2048,settings:512};
     if (typeof TextEncoder !== 'undefined' && new TextEncoder().encode(JSON.stringify(next)).length > limits[key] * 1024)
       throw new Error('插件本地数据已超过容量限制，请先清理旧数据');
-    post({op:'store',key,value:next});
+    if (state.rpc) await rpc('patch',{key,k,removing:value===undefined,field:value}); else post({op:'store',key,value:next});
     if (value === undefined) delete map[k];
     else map[k] = next[k];
   }
@@ -85,7 +92,7 @@ enum PluginBridge {
     get: k => copy(k === undefined ? settings : settings[k]),
     all: () => copy(settings),
     async set(k,v) {
-      update('settings',settings,checked(k),v);
+      await update('settings',settings,checked(k),v);
       await emit('config:changed',{key:k,value:v,config:settings});
     }
   };
@@ -98,7 +105,7 @@ enum PluginBridge {
       const keys = await store.list();
       const next = dictionary(storage);
       for (const k of keys) delete next[k];
-      post({op:'store',key:'storage',value:next});
+      if (state.rpc) await rpc('clear'); else post({op:'store',key:'storage',value:next});
       for (const k of keys) delete storage[k];
     }
   };
@@ -123,6 +130,7 @@ enum PluginBridge {
   };
   const file = {
     async load(p,o) {
+      if(state.rpc && p?.startsWith('files/global/')) return rpc('mediaLoad',{path:p,asURL:o?.encoding==='dataUrl'});
       const record = storage[fileKey(p,o)];
       if (record == null) return null;
       if (o?.encoding === 'dataUrl' && record.encoding === 'base64') {
@@ -133,19 +141,20 @@ enum PluginBridge {
       }
       return copy(record.data);
     },
-    exists: async (p,o) => own(storage,fileKey(p,o)),
+    exists: async (p,o) => state.rpc && p?.startsWith('files/global/') ? rpc('mediaExists',{path:p}) : own(storage,fileKey(p,o)),
     async save(path,data,options) {
-      update('storage',storage,fileKey(path,options),{data,encoding:options?.encoding || 'utf8'});
+      if(state.rpc && options?.encoding==='base64' && /\.(webp|png|gif|jpg|jpeg)$/i.test(path)) return rpc('mediaSave',{data,path});
+      await update('storage',storage,fileKey(path,options),{data,encoding:options?.encoding || 'utf8'});
       return options?.scope === 'global' && !path.startsWith('plugin-global/') ? 'plugin-global/' + path : path;
     },
-    delete: async (p,o) => update('storage',storage,fileKey(p,o),undefined),
+    delete: async (p,o) => state.rpc && p?.startsWith('files/global/') ? rpc('mediaRemove',{path:p}) : update('storage',storage,fileKey(p,o),undefined),
     import:unsupported('外部文件导入'), export:unsupported('外部文件导出')
   };
   const rows = permissions.has('message') && Array.isArray(state.messages)
     ? state.messages.map(row => ({hidden:false,chatId,...row})) : [];
   const same = (a,b) => a != null && b != null && String(a) === String(b);
   const latest = [...rows].reverse().find(row => !row.hidden && row.role === 'assistant');
-  const selected = state.action?.messageId != null
+  let selected = state.action?.messageId != null
     ? rows.find(row => same(row.id,state.action.messageId)) : latest;
   function range(index) {
     if (typeof index === 'number') {
@@ -165,7 +174,16 @@ enum PluginBridge {
       return copy(range(index).filter(row => (filter?.role == null || row.role === filter.role)
         && (filter?.hidden == null || !!row.hidden === filter.hidden)));
     },
-    update:unsupported('修改消息'), send:unsupported('发送消息'), delete:unsupported('删除消息')
+    async update(value,patch) {
+      const id=typeof value==='object' ? value.id:value;
+      const old=rows.find(row=>same(row.id,id));
+      if (!old) throw new Error('消息已不在当前会话');
+      const content=typeof value==='object' ? value.content:patch?.content;
+      await rpc('messageUpdate',{id,content,previous:old.content});
+      old.content=old.text=old.message=content;
+      await emit('message:updated',copy(old));
+      return copy(old);
+    }, send:unsupported('发送消息'), delete:unsupported('删除消息')
   };
   message.all = () => message.find();
   const readOnly = value => {
@@ -195,25 +213,105 @@ enum PluginBridge {
     confirm: async text => window.confirm(String(text))
   };
   const persona = readOnly(state.user);
+  const preset={
+    all:async()=>copy(state.presets||[]),list:async()=>copy(state.presets||[]),
+    current:async()=>copy(chat?.preset||null),
+    get:async id=>copy((state.presets||[]).find(p=>same(p.id,id))||null),
+    import:async source=>{
+      const item=await rpc('presetImport',{text:typeof source==='string'?source:JSON.stringify(source)});
+      state.presets=state.presets||[];state.presets.push(item);return item.id;
+    }
+  };
+  const chatAPI=readOnly(chat);
+  chatAPI.update=async value=>{
+    if(!same(value?.id,chatId)||!value?.preset) throw new Error('仅支持更换本次会话预设');
+    await rpc('presetActivate',{id:value.preset});
+    chat.preset=await preset.get(value.preset);
+    return copy(chat);
+  };
+  const listAPI=key=>({
+    all:async()=>copy(state[key]||[]),list:async()=>copy(state[key]||[]),
+    get:async id=>copy((state[key]||[]).find(row=>same(row.id,id))||null)
+  });
+  async function proxy(url,options={}) {
+    if(options.signal?.aborted) throw new Error('已取消');
+    const headers=Object.fromEntries(new Headers(options.headers||{}));
+    const response=await rpc('network',{url:String(url),method:options.method||'GET',headers,body:options.body??null});
+    if(options.signal?.aborted) throw new Error('已取消');
+    const data=Uint8Array.from(atob(response.base64),c=>c.charCodeAt(0));
+    return new Response(response.status===204 ? null:data,{status:response.status,headers:response.headers});
+  }
+  if (state.rpc && permissions.has('network')) {
+    const local=window.fetch.bind(window);
+    window.fetch=async(input,o={})=>{
+      const url=typeof input==='string'?input:input?.url||String(input);
+      if(!/^https?:/i.test(url))return local(input,o);
+      if (typeof Request!=='undefined' && input instanceof Request) {
+        const method=o.method||input.method;
+        const body=o.body??(['GET','HEAD'].includes(method)?null:await input.clone().text());
+        return proxy(url,{method,body,signal:input.signal,headers:input.headers,...o});
+      }
+      return proxy(url,o);
+    };
+  }
   const api = {
     plugin,utils,toast,on,emit,i18n,storage:store,config,variable,variables:variable,file,
     app:{version:async()=>state.appVersion || '1.0'},
-    chat:readOnly(chat),character:readOnly(state.character),user:persona,persona,message,messages:message,
+    chat:chatAPI,character:readOnly(state.character),user:persona,persona,message,messages:message,
     input:{get:async()=>permissions.has('input') ? state.input || '' : '',
       set:unsupported('修改输入框'),send:unsupported('发送消息')},
-    preset:{...readOnly(null),import:unsupported('从插件导入预设')},
-    lorebook:readOnly(null),regex:readOnly(null),
-    generate:unsupported('模型生成'),image:{generate:unsupported('图片生成')},
+    preset,
+    lorebook:listAPI('lorebook'),regex:listAPI('regex'),
+    generate:async(prompt,options)=>rpc('generate',{prompt,options}),image:{generate:async(prompt,options)=>rpc('image',{prompt,options})},
     tts:{play:unsupported('语音播放'),stop:unsupported('语音播放')},
-    network:{request:unsupported('插件联网'),fetch:unsupported('插件联网')}
+    network:{request:async options=>rpc('network',{...options}),fetch:proxy}
   };
   api.v2 = {...api};
   window.tavo = window.Tavo = api;
+  window.__springEvent = async (kind,input) => {
+    const payload={...(input||{}),chatId};
+    if(kind==='message:added' && permissions.has('message') && payload.messageId) {
+      const row = rows.find(m=>same(m.id,payload.messageId));
+      const current = {id:payload.messageId,chatId,role:payload.role,content:payload.content,
+        text:payload.content,message:payload.content,hidden:false};
+      if(row) Object.assign(row,current); else rows.push(current);
+      if(payload.role==='assistant') {
+        selected = row||current;
+        plugin.callerMessageId=selected.id;
+      }
+      payload.message=copy(row||current);
+    }
+    let text=String(payload.text||'');
+    const context=[];
+    for(const fn of Array.from(events.get(kind)||[])) {
+      const additions=[];
+      try {
+        const event={...payload,text};
+        if(kind==='generation:prepare') event.addContext=row=>{
+          if(!row||typeof row.text!=='string'||!row.text.trim()||row.text.length>100000) throw new Error('插件上下文无效');
+          const pos=typeof row.position==='string'?row.position:row.position?.type;
+          additions.push({content:row.text,role:['assistant','system','user'].includes(row.role)?row.role:'user',
+              position:pos||'afterMainPrompt',depth:String(Math.max(0,Number(row.position?.depth??1)||0))});
+        };
+        const result=await fn(event);
+        const next=typeof result==='string'?result:result?.text??event.text;
+        if(kind==='input:beforeSend' && permissions.has('input')) state.input=next;
+        if(typeof next==='string'&&next.length<=500000){
+          text=next;context.push(...additions);
+        }
+      } catch(e) {await toast(e.message||String(e))}
+    }
+    return {text,context};
+  };
   window.__springRun = async () => {
     try {
+      if(state.inline && window.ResizeObserver && document.body) {
+        const observer=new ResizeObserver(()=>post({op:'height',value:Math.ceil(document.body.getBoundingClientRect().height)}));
+        observer.observe(document.body);
+      }
       const {kind,id} = state.action || {};
+      if (chat && !state.inline) await emit('chat:opened',{chatId});
       if (!id) return;
-      if (chat) await emit('chat:opened',{chatId});
       const group = ({sidebarActions:'sidebar',input:'inputActions',lastMessage:'lastMessageActions'})[kind] || kind;
       if (!['sidebar','inputActions','lastMessageActions'].includes(group)) throw new Error('无法识别插件动作');
       const last = group === 'lastMessageActions';
@@ -222,6 +320,7 @@ enum PluginBridge {
       if (!count) throw new Error('插件未注册该动作，请检查入口脚本');
     } catch(error) {
       await toast(error?.message || String(error));
+      if(state.rpc)throw error;
     }
   };
 })();

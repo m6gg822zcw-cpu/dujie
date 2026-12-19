@@ -1,75 +1,132 @@
 import Foundation
+import CryptoKit
 
-/// The editor and the request pipeline share the same ordered collection.
 @MainActor enum Compendium {
     private static var store: ArchiveStore { ArchiveStore.shared }
     static var parameters: [String:Any] {
-        ["temperature":store.temperature, "top_p":store.topP, "max_tokens":store.context]
+        ["temperature":store.temperature,"top_p":store.topP,"max_tokens":store.context]
+    }
+    private static var pending = [String:[String]]()
+    private static func timeline(_ id:String)->[String:[Int]] {
+        UserDefaults.standard.dictionary(forKey:"spring.lore."+id) as? [String:[Int]] ?? [:]
     }
 
-    static func enrich(_ messages:[[String:String]], app:Studio, room:StoryRoom, actor:Int) -> [[String:String]] {
-        guard let base = messages.first, base["role"] == "system",
-              var input = messages.last, input["role"] == "user",
-              app.worlds.indices.contains(room.world), app.cast.indices.contains(actor) else { return messages }
-        let history = Array(messages.dropFirst().dropLast())
-        let text = input["content"] ?? ""
-        let transformed = rewrite(text, phase:"发送时", world:room.world)
-        if !transformed.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { input["content"] = transformed }
-        func enabled(_ entry:ArchiveItem) -> Bool {
-            entry.active && (entry.world == -1 || entry.world == room.world) &&
-            (entry.person == nil || entry.person == room.person) && !entry.body.isEmpty
+    private static func snapshot(_ messages:[[String:String]],app:Studio,room:StoryRoom,actor:Int) -> PresetRequest {
+        let key=ChatKey(world:room.world,person:room.person,journey:room.journey)
+        let profile=JourneyBook.shared.plan(key)
+        let user=profile?.name ?? app.name
+        let persona=profile?.persona ?? app.persona
+        let person=app.cast[actor]
+        let world=app.worlds[room.world]
+        let members=(profile?.members ?? world.members).filter{app.cast.indices.contains($0) && app.cast[$0].removed != true}
+        let names=members.map{app.cast[$0].name}.joined(separator:"、")
+        let history=messages.dropFirst().dropLast()
+        let n=history.reduce(0){$0+($1["role"]=="assistant" ? 1:0)}
+        let chosen=currentPreset(room:room)?["id"]
+        func valid(_ row:ArchiveItem)->Bool {
+            row.active && (row.world == -1 || row.world == room.world) &&
+            (row.person == nil || row.person == room.person) && !row.body.isEmpty
         }
-        func render(_ s:String) -> String {
-            s.replacingOccurrences(of:"{{char}}",with:app.cast[actor].name)
-             .replacingOccurrences(of:"{{user}}",with:app.name)
-             .replacingOccurrences(of:"{{world}}",with:app.worlds[room.world].name)
+        var prompts=store.prompts.filter{ ($0.world == -1 || $0.world == room.world) && $0.presetID == chosen }
+        if chosen != nil, prompts.contains(where:{$0.world == room.world}) {
+            prompts.removeAll{$0.world == -1}
         }
-        let sample = (history.suffix(5).compactMap { $0["content"] } + [input["content"] ?? text])
-            .map { String($0.suffix(500)) }.joined(separator:"\n")
-        let ranked = store.lore.filter { enabled($0) }.sorted { $0.priority > $1.priority }
-        var before = [[String:String]](), after = [[String:String]]()
-        var atDepth = [Int:[[String:String]]]()
-        var query: Set<String>?
-        for item in ranked {
-            if item.trigger != "常驻" {
-                let keys = render(item.keys).components(separatedBy:CharacterSet(charactersIn:"，,、;；|\n"))
-                    .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                if !keys.contains(where:{sample.localizedCaseInsensitiveContains($0)}) {
-                    guard item.trigger == "向量检索" else { continue }
-                    if query == nil { query = features(String(sample.suffix(240))) }
-                    let doc = features(render(item.title + item.keys + String(item.body.prefix(450))))
-                    guard let q = query, q.count > 0, !doc.isEmpty else { continue }
-                    let common = q.intersection(doc).count
-                    let cosine = Double(common) / sqrt(Double(q.count * doc.count))
-                    guard common >= 2, cosine >= 0.115 else { continue }
-                }
+        let local=UserDefaults.standard
+        let readAuto=BuiltinRights.allowed(2,0)
+        let memories=store.memories.filter{ valid($0) && ($0.automaticKey == nil || (readAuto && $0.journeyID == room.journey && ($0.memoryTurn ?? 0) <= n)) }
+        let vars=["user":user,"char":person.name,"world":world.name,"persona":persona,"description":person.bio,
+                  "personality":person.personality ?? "","scenario":person.scenario ?? "","examples":person.examples ?? "",
+                  "input":messages.last?["content"] ?? "","group":names,"name":person.name,"bot":person.name]
+        var source=PresetRequest(messages:messages,variables:vars,prompts:prompts,lore:store.lore.filter(valid),
+                                 scripts:store.scripts.filter(valid),memories:memories,clock:n+1,timeline:timeline(key.id),
+                                 world:room.world,group:members.count>1,scope:key.id)
+        source.semantic=local.bool(forKey:"spring.engine.semantic")
+        source.recursive=local.object(forKey:"spring.engine.recursive") as? Bool ?? true
+        source.readMemo=local.object(forKey:"spring.engine.readMemo") as? Bool ?? true
+        source.ejs=chosen.map{local.bool(forKey:"spring.engine.trust."+$0)} ?? false
+        return source
+    }
+
+    static func prepare(_ messages:[[String:String]],app:Studio,room:StoryRoom,actor:Int) async throws -> [[String:String]] {
+        guard app.worlds.indices.contains(room.world),app.cast.indices.contains(actor) else {throw ModelProblem("角色或世界无法读取。")}
+        var value=snapshot(messages,app:app,room:room,actor:actor)
+        if value.ejs {value=try await PresetTemplate.run(value)}
+        try Task.checkCancellation()
+        let frozen=value
+        let result=await Task.detached(priority:.userInitiated) {frozen.compile()}.value
+        try Task.checkCancellation()
+        if let problem=result.failure {throw ModelProblem(problem)}
+        pending[frozen.scope]=result.stamps
+        return result.messages
+    }
+    static func enrich(_ messages:[[String:String]],app:Studio,room:StoryRoom,actor:Int) -> [[String:String]] {
+        guard app.worlds.indices.contains(room.world),app.cast.indices.contains(actor) else {return messages}
+        let value=snapshot(messages,app:app,room:room,actor:actor)
+        return value.compile().messages.map{$0.filter{!$0.key.hasPrefix("_")}}
+    }
+
+    static func remember(_ history:[[String:String]],room:StoryRoom,world:String) {
+        let scope=roomID(room)
+        let n=history.filter{$0["role"]=="assistant"}.count
+        if let stamps=pending.removeValue(forKey:scope),!stamps.isEmpty {
+            var clock=timeline(scope)
+            for item in stamps {
+                var events=clock[item] ?? []
+                if events.last != n {events.append(n)}
+                clock[item]=Array(events.suffix(128))
             }
-            let line = ["role":"system","content":render(item.body)]
-            switch item.position {
-            case "角色设定前": before.append(line)
-            case "指定深度": atDepth[max(0,history.count-item.depth),default:[]].append(line)
-            default: after.append(line)
-            }
+            UserDefaults.standard.set(clock,forKey:"spring.lore."+scope)
         }
-        var result = before + [base] + after
-        for prompt in store.prompts where enabled(prompt) {
-            let role = prompt.role == "助手" ? "assistant" : (prompt.role == "用户" ? "user" : "system")
-            result.append(["role":role,"content":render(prompt.body)])
+        let interval=max(1,store.interval)
+        guard store.autoMemo,BuiltinRights.allowed(2,1),n>=interval,n.isMultiple(of:interval) else {return}
+        let key=scope+".\(n)"
+        let old=store.memories.firstIndex{$0.automaticKey==key}
+        if let old,!store.memories[old].active {return}
+        var samples=[String]()
+        let window=history.suffix(interval*2)
+        for msg in window {
+            guard let text=msg["content"],let role=msg["role"],role=="user" || role=="assistant" else {continue}
+            let cleaned=String(text.prefix(12000)).replacingOccurrences(of:#"(?is)<(think|analysis|script|style|推演|details)\b[^>]*>.*?(?:</\1\s*>|\z)|<[^>]*>"#,with:"",options:.regularExpression)
+            guard let line=cleaned.split(whereSeparator:{"。！？\n!?".contains($0)}).map({$0.trimmingCharacters(in:.whitespaces)}).first(where:{!$0.isEmpty}) else {continue}
+            samples.append((role=="user" ? "玩家":"剧情")+" · "+String(line.prefix(80)))
         }
-        let memories = store.memories.filter { enabled($0) }
-        let manual = memories.filter { $0.automaticKey == nil }
-        let automatic = memories.filter { $0.automaticKey != nil }.suffix(4)
-        let hints = manual.map { render($0.body) } + automatic.map { $0.body }
-        if !hints.isEmpty {
-            result.append(["role":"system","content":"记忆摘录（仅供剧情参考）\n"+hints.joined(separator:"\n")])
+        guard !samples.isEmpty else {return}
+        let body=stride(from:0,to:samples.count,by:max(1,samples.count/12)).map{samples[$0]}.joined(separator:"\n")
+        var row=ArchiveItem(title:"第 \(n-interval+1) 至 \(n) 轮",body:body,group:world,world:room.world,person:room.person,automaticKey:key)
+        row.memoryTurn=n
+        row.journeyID=room.journey
+        row.memoryAnchor=anchor(history.last?["content"] ?? "")
+        if let old {row.id=store.memories[old].id;store.memories[old]=row}
+        else {store.memories.append(row)}
+    }
+    private static func anchor(_ value:String)->String {
+        Data(SHA256.hash(data:Data(value.utf8))).base64EncodedString()
+    }
+    static func rewind(room:StoryRoom,history:[[String:String]]) {
+        let scope=roomID(room)
+        let responses=history.filter{$0["role"]=="assistant"}
+        let n=responses.count
+        let time=timeline(scope).mapValues{$0.filter{$0<=n}}
+        UserDefaults.standard.set(time,forKey:"spring.lore."+scope)
+        store.memories.removeAll{row in
+            guard let key=row.automaticKey,row.world==room.world,row.person==room.person,row.journeyID==room.journey else {return false}
+            let turn=row.memoryTurn ?? Int(key.split(separator:".").last.map(String.init) ?? "") ?? 0
+            guard turn>0,turn<=n else {return true}
+            if let hash=row.memoryAnchor { return hash != anchor(responses[turn-1]["content"] ?? "") }
+            return false
         }
-        for (i,message) in history.enumerated() {
-            result.append(contentsOf:atDepth[i] ?? [])
-            result.append(message)
-        }
-        result.append(contentsOf:atDepth[history.count] ?? [])
-        result.append(input)
-        return result
+    }
+    static func rollback(_ key:ChatKey,history:[[String:String]]) {rewind(room:key.room,history:history)}
+    static func eraseAutomatic(room:StoryRoom) {
+        let id=roomID(room)
+        pending[id]=nil
+        UserDefaults.standard.removeObject(forKey:"spring.lore."+id)
+        UserDefaults.standard.removeObject(forKey:"spring.preset.chat."+id)
+        store.memories.removeAll{$0.automaticKey != nil && $0.world==room.world && $0.person==room.person && $0.journeyID==room.journey}
+    }
+    static func eraseAutomatic(world:Int,person:Int){eraseAutomatic(room:StoryRoom(world:world,person:person))}
+    static func display(_ text:String,world:Int = -1)->String {
+        PresetRegex.rewrite(text,phase:"显示时",world:world,rules:store.scripts,placement:2)
     }
 
     #if PREVIEW_CAPTURE
@@ -86,58 +143,19 @@ import Foundation
     }
     #endif
 
-    // Sparse binary character bigrams. This deliberately has no network dependency.
-    private static func features(_ text:String) -> Set<String> {
-        var result = Set<String>()
-        var last:Unicode.Scalar?
-        for scalar in text.lowercased().unicodeScalars {
-            guard CharacterSet.alphanumerics.contains(scalar) else { last=nil; continue }
-            if let prev = last { result.insert(String(prev)+String(scalar)) }
-            last = scalar
-        }
-        return result
-    }
+}
 
-    static func remember(_ history:[[String:String]], room:StoryRoom, world:String) {
-        guard store.autoMemo else { return }
-        let turns = history.filter { $0["role"] == "assistant" }
-        let n = turns.count
-        guard n >= store.interval, n.isMultiple(of:store.interval) else { return }
-        let key = "\(room.world).\(room.person).\(n)"
-        let existing = store.memories.firstIndex { $0.automaticKey == key }
-        if let existing, !store.memories[existing].active { return }
-        var sentences = [String]()
-        let window = Array(turns.suffix(store.interval))
-        for i in stride(from:0,to:window.count,by:max(1,window.count / 5)) {
-            guard let text = window[i]["content"], !text.contains("<") else { continue }
-            let line = text.prefix(200).split(whereSeparator:{ "。！？\n!?".contains($0) })
-                .max(by:{ $0.count < $1.count })
-            if let line, !line.isEmpty { sentences.append(String(line.prefix(85))) }
-        }
-        guard !sentences.isEmpty else { return }
-        let item = ArchiveItem(title:"第 \(n-store.interval+1) 至 \(n) 轮",body:sentences.joined(separator:"。\n"),group:world,
-                               world:room.world,person:room.person,automaticKey:key)
-        if let existing { store.memories[existing].body = item.body }
-        else { store.memories.append(item) }
-    }
-
-    static func eraseAutomatic(world:Int, person:Int) {
-        store.memories.removeAll { $0.automaticKey != nil && $0.world == world && $0.person == person }
-    }
-
-    static func display(_ text:String, world:Int = -1) -> String {
-        rewrite(text,phase:"显示时",world:world)
-    }
-
+enum PresetRegex {
     // Bound matching time and replacement growth so a bad script can be skipped.
-    private static func rewrite(_ text:String, phase:String, world:Int) -> String {
+    static func rewrite(_ text:String, phase:String, world:Int, rules:[ArchiveItem], placement:Int) -> String {
         #if PREVIEW_CAPTURE
         let end = ProcessInfo.processInfo.systemUptime + 1
         #else
         let end = ProcessInfo.processInfo.systemUptime + 0.014
         #endif
         var output = text
-        for rule in store.scripts where rule.active && rule.phase == phase && (rule.world == -1 || rule.world == world) {
+        for rule in rules where rule.active && rule.phase == phase && (rule.world == -1 || rule.world == world) {
+            if let places=rule.scopes,!places.isEmpty,!places.contains(placement) { continue }
             guard ProcessInfo.processInfo.systemUptime < end, output.utf16.count <= 100_000 else { break }
             guard !rule.body.isEmpty, rule.body.utf16.count <= 512, rule.replacement.utf16.count <= 2048,
                   let regex = try? NSRegularExpression(pattern:rule.body) else { continue }
@@ -157,6 +175,7 @@ import Foundation
                 rebuilt += raw.substring(with:NSRange(location:head,length:match.range.location-head)) + replacement
                 head = NSMaxRange(match.range)
                 count += 1
+                if rule.matchAll == false {stop.pointee=true}
             }
             if !abort && count > 0 { output = rebuilt + raw.substring(from:head) }
         }

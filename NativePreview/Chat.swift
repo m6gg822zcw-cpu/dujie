@@ -9,50 +9,23 @@ struct DialoguePiece: Identifiable, Codable {
     let id: UUID
     let speaker: Int
     let text: String
-    init(_ speaker:Int, _ text:String) {
-        id = UUID()
-        self.speaker = speaker
-        self.text = text
+    var turnID:String?
+    var messageID:String? {
+        get {turnID}
+        set {turnID=newValue}
+    }
+    init(_ speaker:Int,_ text:String,id:UUID=UUID(),turnID:String?=nil) {
+        self.id=id
+        self.speaker=speaker
+        self.text=text
+        self.turnID=turnID
     }
 }
 
-// Display-only classifier. No editing of the draft.
-private func chatInputPieces(_ input:String) -> [DialoguePiece] {
-    var parts:[DialoguePiece] = []
-    let pattern = "“[^”]+”|「[^」]+」|『[^』]+』|\"[^\"]+\"|（[^）]+）|\\([^\\)]+\\)|\\*[^*]+\\*"
-    let regex = try? NSRegularExpression(pattern:pattern)
-    let ranges = regex?.matches(in:input,range:NSRange(input.startIndex...,in:input)) ?? []
-    var cursor = input.startIndex
-    func add(_ who:Int,_ message:String) {
-        let t = message.trimmingCharacters(in:.whitespacesAndNewlines)
-        if !t.isEmpty { parts.append(DialoguePiece(who,t)) }
-    }
-    func unmarked(_ value:Substring) {
-        let t = String(value).trimmingCharacters(in:.whitespacesAndNewlines)
-        if t.isEmpty { return }
-        let actions = #"^(?:我|他|她|你)?(?:缓缓|轻轻|悄悄|默默|低声|小心地?|忽然|慢慢地?)?(?:[走跑拉抬点摇推退转弯靠递伸握摸站坐蹲扶敲抱踮俯凑掀眨挥转牵停抽接道蹙笑瞥]|望[向着]|看[向着了]|闭上|张开|低[头声]|深吸|随[着她他]|朝|向|从|用手|将|把|捡|上船|登船|侧耳|心想|说[道着]|问道|听了听)"#
-        let gesture = t.range(of:actions,options:.regularExpression) != nil
-        let cue = t.range(of:#"(?:[轻低小]声|开口)?(?:问道|问她|问他|说道|说了声|喊道|回答道|答道|说|问)[，,：:\s]*"#,options:.regularExpression)
-        if let cue, gesture || t.hasPrefix("我") {
-            add(-1,String(t[..<cue.upperBound]).trimmingCharacters(in:CharacterSet(charactersIn:"，,：: ")))
-            add(-2,String(t[cue.upperBound...]))
-        } else if gesture, let boundary = t.range(of:#"[，。,；;]\s*(?=你|我想|我能|请|这是|谁|哪|什么|等一|为什么|别|怎么|能不能|好久|你好|谢谢)"#,options:.regularExpression) {
-            add(-1,String(t[..<boundary.lowerBound]))
-            add(-2,String(t[boundary.upperBound...]))
-        } else {
-            add(gesture ? -1 : -2,t)
-        }
-    }
-    for match in ranges {
-        guard let r = Range(match.range,in:input) else { continue }
-        unmarked(input[cursor..<r.lowerBound])
-        let full = input[r]
-        let action = full.first.map { "（(*".contains($0) } ?? false
-        add(action ? -1 : -2,String(full.dropFirst().dropLast()))
-        cursor = r.upperBound
-    }
-    unmarked(input[cursor...])
-    return parts
+private struct StoryLine:Identifiable {
+    let piece:DialoguePiece
+    let last:Bool
+    var id:UUID {piece.id}
 }
 
 private let openingLines = [
@@ -73,7 +46,7 @@ let openingHints = [
     "你看，灯芯里藏着一个名字。",
     "这把剑在这里等了你七年。"
 ]
-private let quickReplies = [
+let quickReplies = [
     ["我俯身看向水里","你知道我的名字？","我伸手接过灯笼"],
     ["我展开密诏","你是谁？","我跟着他穿过城门"],
     ["我抬起那盏灯","那是谁的名字？","我伸手触碰灯芯"],
@@ -92,23 +65,40 @@ let sceneBeats = [
     ["檐下的雨珠落进茶盏。","风吹开了门，剑穗轻轻一晃。"]
 ]
 
+/// Capture the exact result before dismissing a search field clears its text.
+@MainActor final class DialogueJump:ObservableObject {
+    static let shared=DialogueJump()
+    struct Target {
+        let token=UUID()
+        let key:ChatKey
+        let id:UUID
+    }
+    @Published var target:Target?
+    func select(_ key:ChatKey,query:String) {
+        guard !query.isEmpty,let id=ChatArchive.shared.searchHit(key) else {target=nil;return}
+        target=Target(key:key,id:id)
+    }
+}
+
 struct ConversationsView: View {
     init() {}
     @EnvironmentObject var app:Studio
     @ObservedObject private var archive = ChatArchive.shared
+    @ObservedObject private var journeys = JourneyBook.shared
     @State private var search = ""
     @State private var deletion:ChatKey?
     @State private var create = false
 
     private var keys:[ChatKey] { archive.list(app,query:search) }
     private func date(_ k:ChatKey) -> String {
-        if let date = archive.threads[k]?.updated { return date.formatted(date:.omitted,time:.shortened) }
-        return ["刚刚","昨天","周三","周一"][k.world % 4]
+        if let date = archive.updated(k) { return date.formatted(date:.omitted,time:.shortened) }
+        return ""
     }
 
     var body: some View {
-        let pinned = keys.filter { archive.pinned.contains($0) }
-        let other = keys.filter { !archive.pinned.contains($0) }
+        let items = keys
+        let pinned = items.filter { archive.pinned.contains($0) }
+        let other = items.filter { !archive.pinned.contains($0) }
         List {
             if !pinned.isEmpty {
                 Section {
@@ -128,13 +118,13 @@ struct ConversationsView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden).background(Color.paper)
         .overlay {
-            if keys.isEmpty {
+            if items.isEmpty {
                 if !search.isEmpty { ContentUnavailableView.search(text:search) }
                 else { ContentUnavailableView("还没有会话",systemImage:"bubble.left.and.bubble.right",description:Text("轻点右上角，选择你的同行者。")) }
             }
         }
         .navigationTitle("会话")
-        .searchable(text:$search,placement:.navigationBarDrawer(displayMode:.always),prompt:"搜索角色、世界或最近消息")
+        .searchable(text:$search,placement:.navigationBarDrawer(displayMode:.always),prompt:"搜索角色、世界或消息")
         .toolbar {
             ToolbarItem(placement:.topBarTrailing) {
                 Button { create = true } label: { Image(systemName:"square.and.pencil") }
@@ -150,19 +140,22 @@ struct ConversationsView: View {
 
     private func row(_ k:ChatKey) -> some View {
         let pinned = archive.pinned.contains(k)
-        return Button { app.talk(world:k.world,person:k.person) } label: {
+        return Button {
+            DialogueJump.shared.select(k,query:search)
+            app.talk(world:k.world,person:k.person,journey:k.journey)
+        } label: {
             HStack(spacing:14) {
                 Portrait(index:k.person,size:57)
                 VStack(alignment:.leading,spacing:7) {
                     HStack(alignment:.firstTextBaseline,spacing:8) {
                         Text(app.cast[k.person].name).font(.headline).foregroundStyle(.primary)
-                        Text(app.worlds[k.world].name).font(.caption).foregroundStyle(.secondary)
+                        Text(journeys.plan(k)?.title ?? app.worlds[k.world].name).font(.caption).foregroundStyle(.secondary)
                         Spacer(minLength:2)
                         if archive.unread.contains(k) { Circle().fill(Color.cinnabar).frame(width:8,height:8) }
                         Text(date(k)).font(.caption).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
-                    Text(archive.preview(k)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(archive.preview(k,matching:search)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .padding(.vertical,7).contentShape(Rectangle())
@@ -181,14 +174,14 @@ struct ConversationsView: View {
         ChatPicker { item in
             create=false
             if let item {
-                DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { app.talk(world:item.world,person:item.person) }
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { app.talk(world:item.world,person:item.person,journey:item.journey) }
             }
         }
     }
 }
 
 private enum ChatSheet:String,Identifiable {
-    case style, art, cast, note
+    case style, art, cast, note, settings, requests, interrupted
     var id:String {rawValue}
 }
 
@@ -204,21 +197,49 @@ struct RoomView:View {
     @EnvironmentObject var app:Studio
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var archive = ChatArchive.shared
+    @ObservedObject private var journeys = JourneyBook.shared
     @State private var draft = ""
     @FocusState private var typing:Bool
     @State private var panel:ChatSheet?
     @State private var toast = ""
     @State private var artIndex = 0
-    @State private var dim = 0.38
-    @State private var showClues = false
+    @State private var artTarget:UUID?
+    @State private var visibleLimit=100
+    @ObservedObject private var jump=DialogueJump.shared
+    @State private var pageEnd:Int?
+    @State private var highlight:UUID?
+    @State private var lastFollow=Date.distantPast
+    @State private var pendingText:String?
+    @AppStorage("spring.chat.dim") private var dim = 0.38
+    @AppStorage("spring.chat.clues") private var showClues = false
     @State private var openClues = false
     @State private var note = ""
     @State private var following=true
     @State private var loadCheckpoint=false
 
-    private var key:ChatKey { ChatKey(world:room.world,person:room.person) }
+    private var key:ChatKey { ChatKey(world:room.world,person:room.person,journey:room.journey) }
     private var index:Int { room.world % 4 }
-    private var active:Int { app.cast.indices.contains(archive.speaker(key)) ? archive.speaker(key):room.person }
+    private var active:Int {
+        let id=archive.speaker(key)
+        return app.cast.indices.contains(id) && app.cast[id].removed != true ? id:room.person
+    }
+    private var canDraw:Bool {
+        app.plugins.first == true && BuiltinRights.allowed(0,0) && BuiltinRights.allowed(0,1) && BuiltinRights.allowed(0,2)
+    }
+    private var canNote:Bool {
+        app.plugins.indices.contains(1) && app.plugins[1] && BuiltinRights.allowed(1,1)
+    }
+    private var playerName:String { journeys.plan(key)?.name ?? app.name }
+    private var visibleEnd:Int { min(tape.pieces.count,pageEnd ?? tape.pieces.count) }
+    private var shown:[StoryLine] {
+        let pieces=tape.pieces
+        return pieces.indices.prefix(visibleEnd).suffix(visibleLimit).compactMap { i in
+            let item=pieces[i]
+            guard showClues || item.speaker != -4 else {return nil}
+            let ends=i+1==pieces.count || pieces[i+1].turnID != item.turnID
+            return StoryLine(piece:item,last:item.turnID != nil && ends)
+        }
+    }
     private var tape:ThreadTape { archive.threads[key] ?? ThreadTape(pieces:[]) }
     private var running:Bool { live.running }
 
@@ -268,9 +289,10 @@ struct RoomView:View {
         }
         .confirmationDialog("要回到保存时的剧情吗？",isPresented:$loadCheckpoint,titleVisibility:.visible) {
             Button("回到存档并替换当前进度",role:.destructive) {
-                if !running,let record=archive.bookmarks[key] {
-                    archive.replace(key,with:record)
-                    live.retry=nil;live.error="";following=true
+                if !running,archive.restoreCheckpoint(key,app:app) {
+                    draft=archive.draft(key)
+                    if canNote {note=archive.note(key)}
+                    returnToLatest()
                     toast="已返回存档"
                 }
             }
@@ -278,6 +300,13 @@ struct RoomView:View {
         }
 
         .onChange(of:archive.storageFailure) { _,failed in if failed {toast="无法保存到本机，请检查可用空间"} }
+        .alert("丢弃未完成稿并发送新消息？",isPresented:Binding(get:{pendingText != nil},set:{if !$0 {pendingText=nil}}),presenting:pendingText) { text in
+            Button("丢弃并发送",role:.destructive) {
+                archive.discardPartial(key)
+                sendNow(text)
+            }
+            Button("取消",role:.cancel){}
+        }
         .sheet(item:$panel) { p in panelContent(p) }
         .overlay(alignment:.top) {
             if !toast.isEmpty {
@@ -310,7 +339,7 @@ struct RoomView:View {
             .font(.system(size:17,weight:.medium)).background(.thinMaterial,in:Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.16),lineWidth:0.6))
             VStack(alignment:.leading,spacing:3) {
-                Text(world.name).font(.system(size:21,weight:.bold,design:.serif)).tracking(1)
+                Text(journeys.plan(key)?.title ?? world.name).font(.system(size:21,weight:.bold,design:.serif)).tracking(1)
                 Text("\(app.cast[active].name) · 第 \(max(1,world.scene+tape.takes)) 幕")
                     .font(.caption).foregroundStyle(chatAmber)
             }
@@ -326,10 +355,12 @@ struct RoomView:View {
                     } label: { Label("返回上次存档",systemImage:"clock.arrow.circlepath") }.disabled(running)
                 }
                 Button { panel = .style } label: { Label("阅读设置",systemImage:"textformat.size") }
-                if app.plugins.first == true {
-                    Button { artIndex=index; panel = .art } label: { Label("为消息配图",systemImage:"photo") }
+                Button { panel = .settings } label: { Label("旅途设置",systemImage:"slider.horizontal.3") }.disabled(running)
+                Button { panel = .requests } label: { Label("请求对照",systemImage:"list.bullet.rectangle") }
+                if canDraw {
+                    Button { artTarget=nil; artIndex=index; panel = .art } label: { Label("插入场景图",systemImage:"photo") }
                 }
-                if app.plugins.indices.contains(1),app.plugins[1] {
+                if canNote {
                     Button { panel = .note } label: { Label("青丘随行笺",systemImage:"note.text") }
                 }
                 if live.retry != nil {
@@ -352,16 +383,7 @@ struct RoomView:View {
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing:17) {
-                        ForEach(tape.pieces.filter { showClues || $0.speaker != -4 }) { piece in
-                            message(piece).contextMenu {
-                                if piece.speaker != -3 {
-                                    Button { UIPasteboard.general.string=piece.text; toast="已复制" } label: { Label("复制",systemImage:"doc.on.doc") }
-                                }
-                                if piece.speaker >= 0,app.plugins.first == true {
-                                    Button { artIndex=index; panel = .art } label: { Label("为消息配图",systemImage:"photo") }
-                                }
-                            }
-                        }
+                        history
                         if running {
                             let streamed=live.rendered
                             if streamed.isEmpty { message(DialoguePiece(live.actor,"…")) }
@@ -369,10 +391,20 @@ struct RoomView:View {
                                 ForEach(streamed.indices,id:\.self) { n in message(streamed[n]) }
                             }
                         }
+                        if !running && !live.interrupted.isEmpty {
+                            Button { panel = .interrupted } label:{
+                                Label("查看未完成稿",systemImage:"doc.text")
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal,14).padding(.vertical,9)
+                                    .background(chatInk.opacity(0.85),in:Capsule())
+                            }.foregroundStyle(chatAmber)
+                        }
                         if !live.error.isEmpty {
                             VStack(spacing:8) {
                                 Text(live.error).font(.footnote).multilineTextAlignment(.center)
-                                Button("重新生成"){retry()}.font(.subheadline.weight(.semibold)).foregroundStyle(chatAmber)
+                                if live.retry != nil {
+                                    Button("重新生成"){retry()}.font(.subheadline.weight(.semibold)).foregroundStyle(chatAmber)
+                                }
                             }.padding(12).background(chatInk.opacity(0.85),in:RoundedRectangle(cornerRadius:14))
                         }
                         Color.clear.frame(height:1).id("tail")
@@ -386,12 +418,12 @@ struct RoomView:View {
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(DragGesture(minimumDistance:16).onChanged { gesture in
-                    if gesture.translation.height>16 && running { following=false }
+                    if gesture.translation.height>16 && following { following=false }
                 })
                 .overlay(alignment:.bottomTrailing) {
                     if !following {
                         Button {
-                            following=true
+                            returnToLatest()
                             withAnimation(.easeOut(duration:0.2)){ reader.scrollTo("tail",anchor:.bottom) }
                         } label: {
                             Image(systemName:"arrow.down").font(.body.weight(.medium))
@@ -403,13 +435,104 @@ struct RoomView:View {
                     guard following else {return}
                     withAnimation(.easeOut(duration:0.2)) { reader.scrollTo("tail",anchor:.bottom) }
                 }
-                .onChange(of:live.revision) { _,_ in if following {reader.scrollTo("tail",anchor:.bottom)} }
+                .onChange(of:live.revision) { _,_ in
+                    guard following,Date().timeIntervalSince(lastFollow)>0.09 else {return}
+                    lastFollow=Date()
+                    reader.scrollTo("tail",anchor:.bottom)
+                }
+                .onChange(of:running) { _,active in
+                    if !active && following {reader.scrollTo("tail",anchor:.bottom)}
+                }
                 .onChange(of:frame.size.height) { _,_ in
                     if typing { reader.scrollTo("tail",anchor:.bottom) }
                 }
                 .onAppear { reader.scrollTo("tail",anchor:.bottom) }
+                .onChange(of:jump.target?.token,initial:true) { _,_ in openSearch(reader) }
+                .onChange(of:pageEnd) { _,end in
+                    if end==nil && following {reader.scrollTo("tail",anchor:.bottom)}
+                }
             }
         }
+    }
+
+    private func returnToLatest() {
+        highlight=nil
+        pageEnd=nil
+        following=true
+        visibleLimit=100
+    }
+
+    private func openSearch(_ reader:ScrollViewProxy) {
+        guard let target=jump.target,target.key==key else {return}
+        jump.target=nil
+        guard let i=tape.pieces.firstIndex(where:{$0.id==target.id}) else {return}
+        following=false
+        highlight=target.id
+        visibleLimit=100
+        pageEnd=min(tape.pieces.count,i+50)
+        DispatchQueue.main.async {reader.scrollTo(target.id,anchor:.center)}
+    }
+
+    @ViewBuilder private var history:some View {
+        if visibleEnd>visibleLimit {
+            Button("查看更早消息") {
+                following=false
+                visibleLimit += 100
+            }.font(.subheadline).foregroundStyle(chatAmber).padding(8)
+        }
+        ForEach(shown) { line in
+            VStack(spacing:7) {
+                message(line.piece)
+                    .background(chatAmber.opacity(highlight==line.id ? 0.22:0),in:RoundedRectangle(cornerRadius:14))
+                    .contextMenu { context(line.piece) }
+                if line.last {PluginMessageRow(key:key,piece:line.piece)}
+            }.id(line.id)
+        }
+        if visibleEnd<tape.pieces.count {
+            Button("继续向后读") {
+                let next=min(tape.pieces.count,visibleEnd+100)
+                visibleLimit+=next-visibleEnd
+                pageEnd=next==tape.pieces.count ? nil:next
+            }.font(.subheadline).foregroundStyle(chatAmber).padding(8)
+        }
+    }
+
+    @ViewBuilder private func context(_ piece:DialoguePiece) -> some View {
+        if piece.speaker >= -2 {
+            Button {UIPasteboard.general.string=piece.text;toast="已复制"} label:{Label("复制",systemImage:"doc.on.doc")}
+            if let id=piece.turnID {
+                Button {
+                    if let turn=tape.turns.first(where:{$0["id"]==id}),let raw=turn["original"] ?? turn["content"] {
+                        UIPasteboard.general.string=raw
+                        toast="已复制本轮原文"
+                    }
+                } label:{Label("复制本轮原文",systemImage:"doc.text")}
+            }
+            Menu {
+                Button("旁白"){correct(piece,-1)}
+                Button("我 · "+playerName){correct(piece,-2)}
+                ForEach(app.cast.indices.filter {app.cast[$0].removed != true},id:\.self) { i in
+                    Button(app.cast[i].name){correct(piece,i)}
+                }
+            } label:{Label("调整显示",systemImage:"text.bubble")}.disabled(running)
+            if canDraw {
+                Button {artTarget=piece.id;artIndex=index;panel = .art} label:{Label("插入场景图",systemImage:"photo")}
+            }
+        }
+    }
+
+    private func correct(_ piece:DialoguePiece,_ speaker:Int) {
+        guard !running,piece.speaker != speaker else {return}
+        var current=tape
+        guard let i=current.pieces.firstIndex(where:{$0.id==piece.id}) else {return}
+        let revised=DialoguePiece(speaker,piece.text,id:piece.id,turnID:piece.turnID)
+        current.pieces[i]=revised
+        archive.replace(key,with:current)
+        if var prior=live.retry,let j=prior.pieces.firstIndex(where:{$0.id==piece.id}) {
+            prior.pieces[j]=revised
+            live.retry=prior
+        }
+        toast="已调整显示，原文保持不变"
     }
 
     @ViewBuilder private func message(_ piece:DialoguePiece) -> some View {
@@ -459,7 +582,7 @@ struct RoomView:View {
         if app.cast.indices.contains(actor) {
             Portrait(index:actor,size:41).overlay(Circle().stroke(chatAmber.opacity(0.65),lineWidth:1))
         } else {
-            Circle().fill(sealColor).frame(width:41,height:41).overlay(Text(String(app.name.prefix(1))))
+            Circle().fill(sealColor).frame(width:41,height:41).overlay(Text(String(playerName.prefix(1))))
         }
     }
 
@@ -470,7 +593,7 @@ struct RoomView:View {
             } label: {
                 HStack {
                     Image(systemName:"moon.stars")
-                    Text("梦境推演").font(.system(.subheadline,design:.serif,weight:.semibold))
+                    Text("世界设定").font(.system(.subheadline,design:.serif,weight:.semibold))
                     Spacer()
                     Image(systemName:"chevron.down").font(.caption).rotationEffect(.degrees(openClues ? 180:0))
                 }.foregroundStyle(chatAmber)
@@ -530,24 +653,55 @@ struct RoomView:View {
                 case .cast: actors
                 case .art: illustration
                 case .note: notes
+                case .settings: JourneySettings(key:key)
+                case .requests: RequestInspector(key:key)
+                case .interrupted: unfinished
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.confirmationAction) {
-                    Button("完成") { panel=nil }
+                if p != .settings {
+                    ToolbarItem(placement:.confirmationAction) {Button("完成") { panel=nil }}
                 }
             }
         }
-        .presentationDetents([.medium,.large])
+        .presentationDetents(p == .settings || p == .requests ? [.large]:[.medium,.large])
         .presentationDragIndicator(.visible)
         .tint(Color.cinnabar)
+    }
+
+    private var unfinished:some View {
+        Form {
+            Section {
+                Text(live.interrupted).textSelection(.enabled).lineSpacing(4)
+            } footer:{
+                Text("保留后，这段回复会加入对话并发送给后续模型。")
+            }
+            Section {
+                if ModelHub.shared.enabled && !live.interrupted.isEmpty {
+                    Button("从断点续写"){
+                        returnToLatest()
+                        panel=nil
+                        archive.resumePartial(key,app:app)
+                    }
+                }
+                Button("保留此稿"){
+                    archive.acceptPartial(key,app:app)
+                    panel=nil
+                    returnToLatest()
+                }
+                Button("丢弃此稿",role:.destructive) {
+                    archive.discardPartial(key)
+                    panel=nil
+                }
+            }.disabled(running)
+        }.navigationTitle("未完成稿")
     }
 
     private var actors:some View {
         List {
             Section {
-                ForEach(app.cast.indices,id:\.self) { i in
+                ForEach(app.cast.indices.filter {app.cast[$0].removed != true},id:\.self) { i in
                     Button {
                         archive.speaker(key,i)
                         panel=nil
@@ -575,7 +729,7 @@ struct RoomView:View {
     private var readingControls:some View {
         Form {
             Section {
-                Stepper("文字大小  \(Int(app.fontSize))",value:$app.fontSize,in:14...23,step:1)
+                Stepper("文字大小  \(Int(app.fontSize))",value:$app.fontSize,in:14...24,step:1)
                 HStack(spacing:14) {
                     Image(systemName:"sun.max")
                     Slider(value:$dim,in:0.08...0.76).accessibilityLabel("背景遮罩")
@@ -609,7 +763,15 @@ struct RoomView:View {
                 }
                 Button {
                     var current = tape
-                    current.pieces.append(DialoguePiece(-3,"scene\(artIndex)"))
+                    guard canDraw else {return}
+                    let picture=DialoguePiece(-3,"scene\(artIndex)")
+                    if let id=artTarget,let n=current.pieces.firstIndex(where:{$0.id==id}) {
+                        let turn=current.pieces[n].turnID
+                        var slot=n+1
+                        while turn != nil && slot<current.pieces.count && current.pieces[slot].turnID==turn {slot+=1}
+                        current.pieces.insert(picture,at:slot)
+                    } else {current.pieces.append(picture)}
+                    artTarget=nil
                     current.updated=Date()
                     archive.replace(key,with:current)
                     live.retry=nil
@@ -619,7 +781,7 @@ struct RoomView:View {
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(running)
                 Text("从内置画廊选一张图，为这段对话配图。").font(.footnote).foregroundStyle(.secondary)
             }.padding(18)
-        }.background(Color.paper).navigationTitle("软饭绘图")
+        }.background(Color.paper).navigationTitle("插入场景图")
     }
 
     private var notes:some View {
@@ -631,70 +793,76 @@ struct RoomView:View {
         }
         .padding(22).background(Color.paper)
         .navigationTitle("青丘随行笺")
-        .onChange(of:note) { _,newValue in archive.note(key,newValue) }
+        .onChange(of:note) { _,newValue in if canNote {archive.note(key,newValue)} }
     }
 
     private func prepare() {
-        note=archive.note(key)
+        if canNote {note=archive.note(key)}
         draft=archive.draft(key)
         if archive.threads[key] != nil { return }
-        let k = index
-        let first = room.person
-        var pieces = [DialoguePiece]()
-        if room.world<4 && app.worlds[room.world].members.first==first {
-            pieces.append(DialoguePiece(-1,openingActions[k]))
-            pieces.append(DialoguePiece(first,openingLines[k]))
-            let user = ["什么动静？","你认得这道封蜡？","这是谁的命灯？","我想听听这把剑的故事。"][k]
-            pieces.append(DialoguePiece(-2,user))
-            pieces.append(DialoguePiece(-4,"本幕线索"))
-            pieces.append(DialoguePiece(-1,sceneBeats[k][0]))
-            if k==0 {
-                pieces.append(DialoguePiece(first,"听见没？底下的水换向了。"))
-                pieces.append(DialoguePiece(-1,"船身渐渐靠稳。水珠顺着篙尖滴回河里。"))
-            }
-            pieces.append(DialoguePiece(first,openingHints[k]))
+        let k=index
+        let first=room.person
+        let person=app.cast[first]
+        let world=app.worlds[room.world]
+        let id=UUID().uuidString
+        let source:String
+        var pieces:[DialoguePiece]
+        let greeting=person.greeting?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+        if !greeting.isEmpty {
+            source=greeting.replacingOccurrences(of:"{{user}}",with:playerName,options:.caseInsensitive)
+                .replacingOccurrences(of:"{{char}}",with:person.name,options:.caseInsensitive)
+            pieces=RoleText.display(source,actor:first,cast:app.cast)
+        } else if room.world<4 && world.members.first==first {
+            pieces=[DialoguePiece(-1,openingActions[k]),DialoguePiece(first,openingLines[k])]
+            source="旁白："+openingActions[k]+"\n"+person.name+"："+openingLines[k]
         } else {
-            let world = app.worlds[room.world]
-            pieces.append(DialoguePiece(-1,world.blurb))
-            pieces.append(DialoguePiece(first,"你也到了。我们先去哪里？"))
+            source=world.blurb
+            pieces=source.isEmpty ? [] : [DialoguePiece(-1,source)]
         }
+        for i in pieces.indices {pieces[i].turnID=id}
+        pieces.append(DialoguePiece(-4,"世界设定"))
         var initial=ThreadTape(pieces:pieces)
-        // Let the model see the same opening that the user can read.
-        for piece in pieces where piece.speaker >= -2 {
-            let role=piece.speaker == -2 ? "user":"assistant"
-            let label = piece.speaker == -1 ? "旁白：" : (piece.speaker >= 0 ? app.cast[piece.speaker].name + "：" : "")
-            if initial.turns.last?["role"] == role {
-                let i=initial.turns.count-1
-                initial.turns[i]["content",default:""] += "\n"+label+piece.text
-            } else { initial.turns.append(["role":role,"content":label+piece.text]) }
+        if !source.isEmpty {
+            initial.turns.append(["id":id,"role":"assistant","actor":String(first),"content":source])
         }
         archive.replace(key,with:initial)
     }
     private func save() {
-        archive.save(key,app:app)
-        toast="已存入旅途存档"
+        archive.save(key,app:app) { ok in
+            toast=ok ? "已存入旅途存档":"未能保存，请检查空间"
+        }
     }
 
     private func send(_ raw:String) {
         guard !running else {return}
+        if !live.interrupted.isEmpty {pendingText=raw;return}
+        sendNow(raw)
+    }
+
+    private func sendNow(_ raw:String) {
+        guard !running else {return}
         let input=raw.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !input.isEmpty else {return}
         var current=tape
-        current.pieces.append(contentsOf:chatInputPieces(input))
+        let id=UUID().uuidString
+        var parts=RoleText.player(input,cast:app.cast)
+        for i in parts.indices {parts[i].turnID=id}
+        current.pieces.append(contentsOf:parts)
         current.updated=Date()
         current.takes += 1
         draft=""
         typing=false
-        following=true
+        returnToLatest()
         archive.draft(key,"")
-        current.turns.append(["role":"user","content":input])
+        current.turns.append(["id":id,"role":"user","content":input])
         live.alternate=0
         archive.start(key,actor:active,history:current,app:app)
     }
     private func retry() {
         guard !running,let prior=live.retry else {return}
         live.alternate += 1
-        archive.start(key,actor:active,history:prior,app:app)
+        returnToLatest()
+        archive.start(key,actor:active,history:prior,app:app,retry:true)
     }
     private func cancel() { archive.stop(key,app:app) }
 }

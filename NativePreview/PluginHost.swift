@@ -7,6 +7,10 @@ struct PluginLaunch: Identifiable {
     let package: PluginPackage
     let action: PluginAction?
     let key: ChatKey?
+    var messageID:String? = nil
+    var fragmentID:String? = nil
+    var worker=false
+    var input=""
 }
 
 #if PREVIEW_CAPTURE
@@ -42,6 +46,7 @@ struct PluginWindow: View {
                 } else {
                     PluginFrame(launch:launch,app:app) { event in
                         switch event {
+                        case .height: break
                         case .ready: waiting=false
                         case .notice(let text): note=text
                         case .failed(let text): failure=text; waiting=false
@@ -72,7 +77,7 @@ struct PluginWindow: View {
 }
 
 private enum FrameEvent {
-    case ready, notice(String), failed(String)
+    case ready, notice(String), failed(String), height(CGFloat)
 }
 
 // The scheme serves a single package from memory. Nothing here resolves paths
@@ -91,17 +96,19 @@ private enum FrameEvent {
         base=root
         let address=URL(string:"springpkg://local"+root+UUID().uuidString+".html")!
         page=address
-        let fragment=p.fragments.first(where:{$0.id==launch.action?.id})
+        let selector=launch.fragmentID ?? launch.action?.id
+        let fragment:PluginFragment? = launch.worker ? nil:(p.fragments.first(where:{$0.id==selector})
             ?? p.fragments.first(where:{$0.mount.hasPrefix("/chat/")})
-            ?? p.fragments.first
+            ?? p.fragments.first)
         self.fragment=fragment
         let allowed=CharacterSet.alphanumerics.union(CharacterSet(charactersIn:"-._~/"))
-        let scripts=p.entries.compactMap { file -> String? in
+        let scripts=(launch.fragmentID == nil ? p.entries:[]).compactMap { file -> String? in
             guard let path=file.addingPercentEncoding(withAllowedCharacters:allowed) else {return nil}
             return "<script src=\"\(root)\(path)\"></script>"
         }.joined(separator:"\n")
         let content:String
-        if let src=fragment?.src,let data=p.files[src] {
+        if launch.worker {content=""}
+        else if let src=fragment?.src,let data=p.files[src] {
             content=String(decoding:data,as:UTF8.self)
         } else {
             content="""
@@ -115,7 +122,7 @@ private enum FrameEvent {
         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(policy)">
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-        <style>body{margin:0;font-family:-apple-system;color:#332820;background:#faf8f4}</style>
+        <style>body{margin:0;font-family:-apple-system;color:#332820;background:\(launch.fragmentID==nil ? "#faf8f4":"transparent")}</style>
         </head><body>\(scripts)
         \(content)
         </body></html>
@@ -157,19 +164,24 @@ private enum FrameEvent {
     let report:(FrameEvent)->Void
     func makeCoordinator()->Host {Host(launch:launch,report:report)}
     func makeUIView(context:Context)->WKWebView {
-        let host=context.coordinator
+        makeWeb(context.coordinator)
+    }
+    func makeWeb(_ host:Host)->WKWebView {
         let config=WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically=false
         config.setURLSchemeHandler(host.scheme,forURLScheme:"springpkg")
         let content=config.userContentController
         content.add(host,name:"spring")
+        let rpc=PluginRPC(launch,app)
+        host.rpc=rpc
+        content.addScriptMessageHandler(rpc,contentWorld:.page,name:"springRPC")
         do {
             let source=try host.bootstrap(app)
             content.addUserScript(WKUserScript(source:source,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         } catch {
             let description=error.localizedDescription
-            DispatchQueue.main.async {host.report(.failed(description))}
+            DispatchQueue.main.async {host.fail(description)}
             return WKWebView(frame:.zero,configuration:config)
         }
         let web=WKWebView(frame:.zero,configuration:config)
@@ -178,14 +190,27 @@ private enum FrameEvent {
         web.allowsLinkPreview=false
         web.scrollView.contentInsetAdjustmentBehavior = .never
         #if PREVIEW_CAPTURE
-        PluginProbe.web=web
+        if !launch.worker && launch.fragmentID==nil {PluginProbe.web=web}
         #endif
+        if launch.fragmentID != nil {
+            web.isOpaque=false
+            web.backgroundColor = .clear
+            web.scrollView.backgroundColor = .clear
+            web.scrollView.bounces=false
+        }
+        host.timeout=Task { @MainActor [weak host] in
+            try? await Task.sleep(nanoseconds:15_000_000_000)
+            if !Task.isCancelled,let host,!host.ready {host.fail("插件启动超时")}
+        }
         web.load(URLRequest(url:host.scheme.page))
         return web
     }
     func updateUIView(_ web:WKWebView,context:Context) {}
     static func dismantleUIView(_ web:WKWebView,coordinator:Host) {
         coordinator.closed=true
+        coordinator.timeout?.cancel()
+        coordinator.rpc?.stop()
+        web.configuration.userContentController.removeScriptMessageHandler(forName:"springRPC",contentWorld:.page)
         web.navigationDelegate=nil
         web.uiDelegate=nil
         web.configuration.userContentController.removeScriptMessageHandler(forName:"spring")
@@ -199,6 +224,17 @@ private enum FrameEvent {
         let revision:UUID?
         let vault=PluginVault.shared
         var closed=false
+        var ready=false
+        var failed=false
+        var rpc:PluginRPC?
+        var timeout:Task<Void,Never>?
+        func fail(_ text:String) {
+            guard !closed,!failed else {return}
+            failed=true
+            timeout?.cancel()
+            rpc?.stop()
+            report(.failed(text))
+        }
         init(launch:PluginLaunch,report:@escaping (FrameEvent)->Void) {
             self.launch=launch
             self.report=report
@@ -208,7 +244,7 @@ private enum FrameEvent {
         }
         var valid:Bool {
             let id=launch.package.id
-            return !closed && revision != nil && vault.isEnabled(id) && vault.revision(id)==revision
+            return !closed && !failed && revision != nil && vault.isEnabled(id) && vault.revision(id)==revision
         }
 
         func bootstrap(_ app:Studio)throws -> String {
@@ -221,19 +257,33 @@ private enum FrameEvent {
             if !rights.contains("file") {own=own.filter{!$0.key.hasPrefix("__spring_file__:")}}
             var seed:[String:Any]=[
                 "id":p.id,"name":p.name,"version":p.version,"appVersion":"2.0.0",
+                "rpc":true,"inline":launch.fragmentID != nil,"input":rights.contains("input") ? launch.input:"",
                 "manifest":p.manifest,"locale":"zh-CN","translations":p.translations,
                 "settings":vault.values(p.id,key:"settings"),"storage":own,
                 "permissions":Array(rights),"chat":["id":"studio"]
             ]
             if let fragment=scheme.fragment {seed["fragmentId"]=fragment.id}
-            if let item=launch.action {seed["action"]=["kind":item.kind,"id":item.id]}
+            var action=[String:String]()
+            if let item=launch.action {action=["kind":item.kind,"id":item.id]}
+            if let mid=launch.messageID {action["messageId"]=mid}
+            seed["action"]=action
             if rights.contains("variable") {seed["variables"]=vault.values(p.id,key:"variables")}
             if let key=launch.key,app.worlds.indices.contains(key.world) {
                 let archive=ChatArchive.shared
                 let world=app.worlds[key.world]
-                var chat=["id":"studio"]
-                if !rights.isDisjoint(with:["message","chat","variable","file"]) {chat["id"]=key.id}
+                var chat:[String:Any]=["id":"studio"]
+                if !rights.isDisjoint(with:["message","chat","variable","file","input","generate"]) {chat["id"]=key.id}
                 if rights.contains("chat") {chat["name"]=world.name; chat["title"]=world.name; chat["place"]=world.place}
+                if rights.contains("preset") {
+                    seed["presets"]=Compendium.presets(room:key.room)
+                    if let selected=Compendium.currentPreset(room:key.room) {chat["preset"]=selected}
+                }
+                for category in ["lorebook","regex"] where rights.contains(category) {
+                    let source=category=="lorebook" ? ArchiveStore.shared.lore:ArchiveStore.shared.scripts
+                    seed[category]=source.filter{$0.active && ($0.world == -1 || $0.world==key.world)}.map {
+                        ["id":$0.id.uuidString,"name":$0.title,"content":$0.body,"replacement":$0.replacement]
+                    }
+                }
                 seed["chat"]=chat
                 if rights.contains("character") {
                     let index=archive.speaker(key)
@@ -241,18 +291,23 @@ private enum FrameEvent {
                         let person=app.cast[index]
                         seed["character"]=["id":String(index),"name":person.name,"description":person.bio,"title":person.title]
                     }
-                    seed["user"]=["id":"self","name":app.name,"description":app.persona]
+                    let plan=JourneyBook.shared.plan(key)
+                    seed["user"]=["id":"self","name":plan?.name ?? app.name,"description":plan?.persona ?? app.persona]
                 }
                 if rights.contains("message"),let tape=archive.threads[key] {
                     var rows=[[String:Any]]()
-                    let turns=tape.turns.suffix(80)
+                    var turns=Array(tape.turns.suffix(80))
+                    if let mid=launch.messageID,let selected=tape.turns.last(where:{$0["id"]==mid}) {
+                        if launch.fragmentID != nil {turns=[selected]}
+                        else if !turns.contains(where:{$0["id"]==mid}) {turns.append(selected)}
+                    }
                     var total=0
                     for n in turns.indices.reversed() {
                         guard let body=turns[n]["content"],let role=turns[n]["role"],
                               role=="user" || role=="assistant" else {continue}
                         total+=body.utf8.count
                         if total>4*1024*1024 {break}
-                        rows.append(["id":"\(key.id)-\(n)","role":role,"content":body,"text":body,"message":body,"hidden":false])
+                        rows.append(["id":turns[n]["id"] ?? "\(key.id)-\(n)","role":role,"content":body,"text":body,"message":body,"hidden":false])
                     }
                     if tape.turns.isEmpty {
                         let body=tape.pieces.filter{$0.speaker >= -1}.map(\.text).joined(separator:"\n")
@@ -274,18 +329,9 @@ private enum FrameEvent {
                 report(.notice(String(text.prefix(500))))
                 return
             }
-            guard op=="store",let key=data["key"] as? String,
-                  ["storage","settings","variables"].contains(key),
-                  var values=data["value"] as? [String:Any] else {return}
-            let id=launch.package.id
-            let grants=vault.grants(id)
-            if key=="variables" && !grants.contains("variable") {return}
-            if key=="storage" && !grants.contains("file") {
-                guard !values.keys.contains(where:{$0.hasPrefix("__spring_file__:")}) else {return}
-                for (k,v) in vault.values(id,key:key) where k.hasPrefix("__spring_file__:") {values[k]=v}
+            if op=="height",launch.fragmentID != nil,let h=data["value"] as? Double,h.isFinite {
+                report(.height(CGFloat(min(500,max(1,h)))))
             }
-            do {try vault.set(id,key:key,value:values)}
-            catch {report(.notice("无法保存："+error.localizedDescription))}
         }
 
         func webView(_ webView:WKWebView, decidePolicyFor navigationAction:WKNavigationAction,
@@ -296,20 +342,25 @@ private enum FrameEvent {
         }
         func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
             guard valid else {return}
-            let script="void window.__springRun()"
-            webView.evaluateJavaScript(script) { [weak self] _,error in
+            webView.callAsyncJavaScript("await window.__springRun();return true;",arguments:[:],in:nil,in:.page) { [weak self] result in
                 guard let self,self.valid else {return}
-                if let error {self.report(.failed(error.localizedDescription))} else {self.report(.ready)}
+                switch result {
+                case .success:
+                    self.timeout?.cancel()
+                    self.ready=true
+                    self.report(.ready)
+                case .failure(let error):self.fail(error.localizedDescription)
+                }
             }
         }
         func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
-            if valid {report(.failed(error.localizedDescription))}
+            if valid {fail(error.localizedDescription)}
         }
         func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
-            if valid {report(.failed(error.localizedDescription))}
+            if valid {fail(error.localizedDescription)}
         }
         func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
-            if valid {report(.failed("插件已停止运行，请重新加载。"))}
+            if valid {fail("插件已停止运行，请重新加载。")}
         }
 
         private func dialog(_ web:WKWebView,_ text:String,input:String?,cancel:Bool,finish:@escaping (String?)->Void) {
@@ -373,5 +424,182 @@ struct ChatPluginButton: View {
                 } label:{icon}.accessibilityLabel("插件")
             }
         }.fullScreenCover(item:$launch) { item in PluginWindow(launch:item).preferredColorScheme(.light) }
+    }
+}
+
+// Each mount is tied to the persisted turn, including a turn ending in narration.
+// Never instantiate inline WebKit views for offscreen or streaming fragments.
+struct PluginMessageRow:View {
+    let key:ChatKey
+    let piece:DialoguePiece
+    @ObservedObject private var vault=PluginVault.shared
+    @EnvironmentObject private var app:Studio
+    @State private var selected:PluginLaunch?
+
+    private var available:[PluginPackage] {
+        vault.packages.filter { p in
+            vault.isEnabled(p.id) && vault.control(p.id,"inline")=="yes" && vault.grants(p.id).contains("message")
+        }
+    }
+    private func mounts(_ p:PluginPackage,_ role:String)->[PluginFragment] {
+        p.fragments.filter { fragment in
+            guard fragment.mount.hasPrefix("/messages/") else {return false}
+            let query=URLComponents(string:fragment.mount)?.queryItems
+            switch query?.first(where:{$0.name=="role"})?.value {
+            case "character","assistant":return role=="assistant"
+            case "user":return role=="user"
+            default:return true
+            }
+        }
+    }
+    var body:some View {
+        let packages=available
+        if !packages.isEmpty,let mid=piece.turnID,
+           let row=ChatArchive.shared.threads[key]?.turns.last(where:{$0["id"]==mid}),let role=row["role"] {
+            VStack(spacing:1) {
+                ForEach(packages,id:\.id) { package in
+                    ForEach(mounts(package,role)) { fragment in
+                        InlinePlugin(launch:PluginLaunch(package:package,action:nil,key:key,messageID:mid,fragmentID:fragment.id))
+                            .id(mid+":"+fragment.id+":"+(vault.revision(package.id)?.uuidString ?? ""))
+                    }
+                    if role=="assistant" {
+                        ForEach(package.actions.filter{$0.kind=="lastMessageActions"}) { item in
+                            Button {
+                                selected=PluginLaunch(package:package,action:item,key:key,messageID:mid)
+                            } label:{
+                                Text(item.label).font(.footnote).padding(.horizontal,12).padding(.vertical,6)
+                                    .background(.ultraThinMaterial,in:Capsule())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }.fullScreenCover(item:$selected) { launch in PluginWindow(launch:launch).environmentObject(app) }
+        }
+    }
+}
+
+private struct InlinePlugin:View {
+    let launch:PluginLaunch
+    @EnvironmentObject private var app:Studio
+    @State private var mounted=false
+    @State private var height:CGFloat=1
+    @State private var error=""
+    var body:some View {
+        Group {
+            if !error.isEmpty {
+                Button("重新加载 "+launch.package.name){error=""}.font(.footnote).accessibilityHint(error)
+            } else if mounted {
+                PluginFrame(launch:launch,app:app){ event in
+                    switch event {
+                    case .height(let h): if abs(height-h)>0.5 {height=h}
+                    case .notice(let text):app.notice(text)
+                    case .failed(let text):error=text
+                    case .ready:break
+                    }
+                }.frame(height:height)
+            } else {Color.clear.frame(height:height)}
+        }.task {
+            try? await Task.sleep(nanoseconds:180_000_000)
+            if !Task.isCancelled {mounted=true}
+        }.onDisappear {mounted=false}
+    }
+}
+
+// A turn owns each worker from input preprocessing through the final callback.
+// Running in another chat cannot overwrite this worker's selected message.
+@MainActor enum PluginFlow {
+    private static var active=[ChatKey:[Worker]]()
+    @MainActor private final class Worker {
+        let host:PluginFrame.Host
+        let web:WKWebView
+        let grants:Set<String>
+        var id:String {host.launch.package.id}
+        var valid:Bool {
+            host.valid && host.vault.control(id,"events")=="yes" && grants==host.vault.grants(id)
+        }
+        init(_ package:PluginPackage,_ key:ChatKey,_ app:Studio,_ text:String) {
+            grants=PluginVault.shared.grants(package.id)
+            let launch=PluginLaunch(package:package,action:nil,key:key,worker:true,input:text)
+            let frame=PluginFrame(launch:launch,app:app){ event in
+                switch event {
+                case .notice(let text),.failed(let text):app.notice(package.name+" · "+text)
+                default:break
+                }
+            }
+            let coordinator=frame.makeCoordinator()
+            host=coordinator
+            web=frame.makeWeb(coordinator)
+        }
+        func close() {
+            if !host.closed {PluginFrame.dismantleUIView(web,coordinator:host)}
+        }
+        func call(_ kind:String,_ payload:[String:Any],until limit:TimeInterval) async -> [String:Any]? {
+            func available()->Bool {valid && !Task.isCancelled && ProcessInfo.processInfo.systemUptime<limit}
+            while available() && !host.ready {try? await Task.sleep(nanoseconds:20_000_000)}
+            guard available() && host.ready else {close();return nil}
+            var done=false
+            var response:[String:Any]?
+            web.callAsyncJavaScript("return await window.__springEvent(kind,payload);",
+                                    arguments:["kind":kind,"payload":payload],in:nil,in:.page){ result in
+                if case .success(let value)=result {response=value as? [String:Any]}
+                done=true
+            }
+            while !done && available() {try? await Task.sleep(nanoseconds:20_000_000)}
+            guard available(),done else {close();return nil}
+            return response
+        }
+    }
+    static func prepare(app:Studio,key:ChatKey,input:String) async -> (text:String,context:[[String:String]]) {
+        let vault=PluginVault.shared
+        await vault.load()
+        for old in active.removeValue(forKey:key) ?? [] {old.close()}
+        var text=input
+        var context=[[String:String]]()
+        let deadline=ProcessInfo.processInfo.systemUptime+6
+        let packages=vault.packages.filter {vault.isEnabled($0.id) && vault.control($0.id,"events")=="yes" && !$0.entries.isEmpty}
+        guard !packages.isEmpty else {return (input,[])}
+        let user=ChatArchive.shared.threads[key]?.turns.last
+        for p in packages {
+            guard !Task.isCancelled,ProcessInfo.processInfo.systemUptime<deadline else {break}
+            let worker=Worker(p,key,app,text)
+            active[key,default:[]].append(worker)
+            if worker.grants.contains("input"),
+               let result=await worker.call("input:beforeSend",["text":text],until:deadline),
+               let filtered=result["text"] as? String,filtered.utf8.count<=512*1024 {
+                text=filtered
+            }
+            if worker.grants.contains("message"),let user,user["role"]=="user",let mid=user["id"] {
+                _=await worker.call("message:added",["messageId":mid,"role":"user","text":text,"content":text],until:deadline)
+            }
+            let expose=worker.grants.contains("input") || worker.grants.contains("message")
+            if let result=await worker.call("generation:prepare",["text":expose ? text:""],until:deadline),
+               worker.grants.contains("generate"),let rows=result["context"] as? [[String:String]] {
+                for row in rows where context.count<64 {
+                    guard let value=row["content"],value.utf8.count<=128*1024,["system","assistant","user"].contains(row["role"] ?? "") else {continue}
+                    context.append(row)
+                }
+            }
+            if !worker.valid && !Task.isCancelled {app.notice(p.name+" 的自动处理未完成，已跳过。")}
+        }
+        return (text,context)
+    }
+    static func finish(app:Studio,key:ChatKey,event:String,content:String) async {
+        guard let workers=active.removeValue(forKey:key) else {return}
+        let turn=ChatArchive.shared.threads[key]?.turns.last
+        let deadline=ProcessInfo.processInfo.systemUptime+(event=="success" ? 155:5)
+        for worker in workers {
+            defer {worker.close()}
+            guard worker.valid else {continue}
+            var data=[String:Any]()
+            if worker.grants.contains("message") {
+                data=["content":content,"text":content,"role":"assistant"]
+                if event=="success",let mid=turn?["id"],turn?["role"]=="assistant" {
+                    data["messageId"]=mid
+                    _=await worker.call("message:added",data,until:deadline)
+                }
+            }
+            _=await worker.call("generation:"+event,data,until:deadline)
+            _=await worker.call("chat:closed",[:],until:deadline)
+        }
     }
 }

@@ -17,7 +17,7 @@ IDENTIFIER = "com.ruanfanguan.demo.qa"
 NAMES = (
     "home chat sidebar filtered switched create conversations collection world person gallery people book presets "
     "regex memory profile persona connections plugins saves appearance imports importreview importresult about search settings worlds launch worldnew personnew world1 world2 world3 person1 person2 person3 "
-    "pluginreview pluginlist pluginwindow"
+    "pluginreview pluginlist pluginwindow materials archiveoptions backups requests"
 ).split()
 
 
@@ -59,9 +59,9 @@ def build():
         "-sdk", sdk, "-target", arch + "-apple-ios17.0-simulator",
         "-parse-as-library", "-swift-version", "5", "-D", "PREVIEW_CAPTURE",
         "-module-name", "Chunting", "-Onone", "-j", "3",
-        "-lcompression", "-framework", "UIKit", "-framework", "SwiftUI", "-framework", "Foundation", "-framework", "WebKit",
+        "-lsqlite3", "-framework", "NaturalLanguage", "-framework", "JavaScriptCore", "-lcompression", "-framework", "UIKit", "-framework", "SwiftUI", "-framework", "Foundation", "-framework", "WebKit",
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
-        *sorted(SOURCE.glob("*.swift")), "-o", APP / "Chunting", timeout=350)
+        *sorted(SOURCE.glob("*.swift")), "-o", APP / "Chunting", timeout=510)
     run("codesign", "--force", "--sign", "-", APP)
 
 

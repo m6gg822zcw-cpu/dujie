@@ -48,6 +48,21 @@ struct ArchiveItem: Identifiable, Codable {
     var world = -1
     var person: Int?
     var automaticKey: String?
+    var importID: String?
+    var sourceDigest: String?
+    var importedBytes: Data?
+    var sourceName: String?
+    var presetID: String?
+    var presetTitle: String?
+    var presetSlot: Int?
+    var presetIdentifier: String?
+    var presetPlan: PresetPlan?
+    var loreRules: PresetLore?
+    var scopes: [Int]?
+    var matchAll: Bool?
+    var journeyID: String?
+    var memoryTurn: Int?
+    var memoryAnchor: String?
 }
 
 final class ArchiveStore: ObservableObject {
@@ -79,6 +94,7 @@ final class ArchiveStore: ObservableObject {
     @Published var autoMemo = false { didSet { persist() } }
     @Published var interval = 20 { didSet { persist() } }
     @Published private(set) var saveFailed = false
+    @Published var deleted = [DiscardedSet]() {didSet {persist()}}
     private var loaded = false
     private var pending: DispatchWorkItem?
     private static let writes = DispatchQueue(label:"app.dujie.compendium",qos:.utility)
@@ -90,6 +106,7 @@ final class ArchiveStore: ObservableObject {
         var temperature, topP: Double
         var context, interval: Int
         var autoMemo: Bool
+        var deleted:[DiscardedSet]?
     }
     private init() {
         if FileManager.default.fileExists(atPath: Self.file.path) {
@@ -102,6 +119,7 @@ final class ArchiveStore: ObservableObject {
                 temperature = state.temperature
                 topP = state.topP
                 context = state.context
+                deleted = state.deleted ?? []
                 autoMemo = state.autoMemo
                 interval = max(5,state.interval)
             } catch {
@@ -116,9 +134,20 @@ final class ArchiveStore: ObservableObject {
         }
         loaded = true
     }
+    func commitArchive() throws {
+        guard loaded else {throw ModelProblem("典藏读取失败，原有文件已保留。")}
+        pending?.cancel()
+        pending=nil
+        let state=Snapshot(lore:lore,prompts:prompts,scripts:scripts,memories:memories,temperature:temperature,topP:topP,context:context,interval:interval,autoMemo:autoMemo,deleted:deleted)
+        try Self.writes.sync {
+            try FileManager.default.createDirectory(at:Self.file.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try JSONEncoder().encode(state).write(to:Self.file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+        }
+        saveFailed=false
+    }
     private func persist() {
         guard loaded else { return }
-        let state = Snapshot(lore:lore, prompts:prompts, scripts:scripts, memories:memories, temperature:temperature, topP:topP, context:context, interval:interval, autoMemo:autoMemo)
+        let state = Snapshot(lore:lore, prompts:prompts, scripts:scripts, memories:memories, temperature:temperature, topP:topP, context:context, interval:interval, autoMemo:autoMemo, deleted:deleted)
         pending?.cancel()
         let job = DispatchWorkItem {
             do {
@@ -143,7 +172,15 @@ final class ArchiveStore: ObservableObject {
     func replace(_ kind: ArchiveKind, _ values: [ArchiveItem]) {
         switch kind {
         case .lore: lore = values
-        case .preset: prompts = values
+        case .preset:
+            var revised = values
+            // Move the plan if an individual prompt, not the whole import, was deleted.
+            for row in prompts where row.presetPlan != nil {
+                guard let key = row.presetID, let i = revised.firstIndex(where: { $0.presetID == key && $0.world == row.world }),
+                      !revised.contains(where: { $0.presetID == key && $0.world == row.world && $0.presetPlan != nil }) else { continue }
+                revised[i].presetPlan = row.presetPlan
+            }
+            prompts = revised
         case .regex: scripts = values
         case .memory: memories = values
         }
@@ -168,6 +205,7 @@ struct CollectionView: View {
                     .accessibilityLabel("搜索")
                 Menu {
                     Button("新建", systemImage: "plus") { app.make() }
+                    Button("管理资料与最近删除", systemImage:"folder") {app.open(.materials)}
                     Button("从文件导入", systemImage: "square.and.arrow.down") { app.open(.imports) }
                 } label: { Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(Color.cinnabar).frame(width: 36, height: 44) }
                 .accessibilityLabel("新建或导入")
@@ -221,7 +259,7 @@ private struct ArchiveIndex: View {
         let count = shelf.items(kind).count
         switch kind {
         case .lore: return "\(Set(shelf.lore.map(\.group)).count) 个分组 · \(count) 条记录"
-        case .preset: return "\(app.currentPreset) · \(count) 条提示词"
+        case .preset: return "\(count) 条提示词"
         case .regex: return "\(shelf.scripts.filter { $0.active }.count) 个脚本已启用"
         case .memory: return "\(count) 条记忆"
         }
@@ -254,6 +292,8 @@ private struct ArchiveIndex: View {
             Section {
                 NavigationLink(value: Route.persona) { Label("我的身份", systemImage: "person.crop.circle") }
                 NavigationLink(value: Route.plugins) { Label("插件管理", systemImage: "puzzlepiece.extension") }
+                NavigationLink(value:Route.materials) {Label("资料管理与最近删除",systemImage:"folder")}
+                NavigationLink(value:Route.archiveOptions) {Label("注入与检索",systemImage:"slider.horizontal.3")}
                 NavigationLink(value: Route.imports) { Label("导入资料", systemImage: "square.and.arrow.down") }
             }
         }
@@ -266,7 +306,7 @@ private struct ArtGallery: View {
     @EnvironmentObject var app: Studio
     @State private var liked = false
     private var cards: [Int] {
-        let all = people ? Array(app.cast.indices) : Array(app.worlds.indices)
+        let all = people ? app.personIDs : app.worldIDs
         return liked ? all.filter { people ? app.selected.contains($0) : app.favorites.contains($0) } : all
     }
     var body: some View {
@@ -361,14 +401,15 @@ private struct ArchiveProfile: View {
     @EnvironmentObject var app: Studio
     @State private var editing = false
     @State private var actor: Int?
+    @State private var chosenWorld:Int?
     private var name: String { person ? app.cast[index].name : app.worlds[index].name }
     private var world: Int {
-        person ? (app.worlds.firstIndex { $0.members.contains(index) } ?? 0) : index
+        person ? (chosenWorld ?? app.worldIDs.first { app.worlds[$0].members.contains(index) } ?? app.featured) : index
     }
     private var members: [Int] {
-        app.worlds[world].members.filter { app.cast.indices.contains($0) }
+        app.worlds[world].members.filter { app.cast.indices.contains($0) && app.cast[$0].removed != true }
     }
-    private var selected: Int { person ? index : (actor ?? members.first ?? 0) }
+    private var selected: Int { person ? index : (actor.flatMap{members.contains($0) ? $0:nil} ?? members.first ?? 0) }
     var body: some View {
         ScrollView {
             Rectangle().fill(Color.clear).frame(height: person ? 338 : 238)
@@ -387,6 +428,9 @@ private struct ArchiveProfile: View {
                 Text(person ? app.cast[index].bio : app.worlds[index].blurb).lineSpacing(6).foregroundStyle(Color.ink.opacity(0.84))
                 Divider()
                 if person {
+                    Picker("对话世界",selection:Binding(get:{world},set:{chosenWorld=$0})) {
+                        ForEach(app.worldIDs,id:\.self){i in Text(app.worlds[i].name).tag(i)}
+                    }.pickerStyle(.menu)
                     Button { app.open(.world(world)) } label: {
                         HStack(spacing: 12) {
                             art(app.worlds[world].art).resizable().scaledToFill().frame(width: 72, height: 48)
@@ -423,11 +467,12 @@ private struct ArchiveProfile: View {
         }
         .background(Color.paper)
         .toolbar {
+            if index>=4 {ToolbarItem(placement:.topBarTrailing){RemoveCardButton(person:person,index:index)}}
             ToolbarItem(placement: .topBarTrailing) { Button("编辑") { editing = true } }
         }
         .safeAreaInset(edge: .bottom) {
-            Button { app.talk(world: world, person: selected) } label: {
-                Text(person ? "与\(name)对话" : "开始穿越")
+            Button { if !person && members.isEmpty {editing=true} else {app.talk(world: world, person: selected)} } label: {
+                Text(person ? "与\(name)对话" : (members.isEmpty ? "选择同行角色" : "开始穿越"))
                     .font(.headline).lineLimit(1).frame(maxWidth: .infinity).padding(.vertical, 15)
                     .foregroundStyle(.white).background(Color.cinnabar, in: Capsule())
             }
@@ -449,6 +494,7 @@ private struct ArchiveEditProfile: View {
     @State private var title: String
     @State private var detail: String
     @State private var place: String
+    @State private var linked:[Int]
     init(cast: Person?, world: World?, index: Int) {
         isPerson = cast != nil
         self.index = index
@@ -456,6 +502,7 @@ private struct ArchiveEditProfile: View {
         _title = State(initialValue: cast?.title ?? world?.category ?? "")
         _detail = State(initialValue: cast?.bio ?? world?.blurb ?? "")
         _place = State(initialValue: world?.place ?? "")
+        _linked = State(initialValue: world?.members ?? [])
     }
     var body: some View {
         NavigationStack {
@@ -464,6 +511,15 @@ private struct ArchiveEditProfile: View {
                     TextField("名称", text: $name)
                     TextField(isPerson ? "身份" : "类型", text: $title)
                     if !isPerson { TextField("地点", text: $place) }
+                }
+                if !isPerson {
+                    Section("同行角色") {
+                        ForEach(app.personIDs,id:\.self){ i in
+                            Toggle(app.cast[i].name,isOn:Binding(get:{linked.contains(i)},set:{ v in
+                                if v {if !linked.contains(i){linked.append(i)}} else {linked.removeAll{$0==i}}
+                            }))
+                        }
+                    }
                 }
                 Section(isPerson ? "角色设定" : "世界观") {
                     TextField("描述", text: $detail, axis: .vertical).lineLimit(6...14)
@@ -485,6 +541,7 @@ private struct ArchiveEditProfile: View {
                             app.worlds[index].category = title
                             app.worlds[index].blurb = detail
                             app.worlds[index].place = place
+                            app.worlds[index].members = linked
                         }
                         dismiss()
                     }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -510,12 +567,13 @@ private struct ArchiveEditor: View {
         }
     }
     private var groups: [String] {
-        records.reduce(into: [String]()) { acc, item in
-            if !acc.contains(item.group) { acc.append(item.group) }
-        }
+        var seen=Set<String>()
+        return records.compactMap {seen.insert($0.group).inserted ? $0.group : nil}
     }
     var body: some View {
         List {
+            NavigationLink(value:Route.materials){Label("管理文件与最近删除",systemImage:"folder")}
+            if kind != .memory {NavigationLink(value:Route.archiveOptions){Label("预设、注入与检索",systemImage:"slider.horizontal.3")}}
             if shelf.saveFailed { Text("典藏无法存储，请先检查设备空间。").foregroundStyle(Color.cinnabar) }
             if searching {
                 TextField("搜索标题、关键词或正文", text: $search)
@@ -523,9 +581,7 @@ private struct ArchiveEditor: View {
             }
             if kind == .preset {
                 Section {
-                    LabeledContent("预设名称") {
-                        TextField("名称", text: $app.currentPreset).multilineTextAlignment(.trailing)
-                    }
+                    LabeledContent("本世界默认",value:Compendium.currentPreset(room:StoryRoom(world:app.featured,person:-1))?["name"] ?? "本地条目")
                     Button { settings = true } label: {
                         HStack {
                             Label("生成参数", systemImage: "slider.horizontal.3")
@@ -538,7 +594,7 @@ private struct ArchiveEditor: View {
             }
             if kind == .memory {
                 Section {
-                    Toggle("自动摘录会话", isOn: $shelf.autoMemo)
+                    Toggle("自动摘录会话", isOn: $shelf.autoMemo).onChange(of:shelf.autoMemo){_,value in if app.plugins.indices.contains(2) {app.plugins[2]=value}}
                     if shelf.autoMemo {
                         Stepper("每 \(shelf.interval) 层整理一次", value: $shelf.interval, in: 5...100, step: 5)
                     }
@@ -547,9 +603,10 @@ private struct ArchiveEditor: View {
                 }
             }
             if kind == .lore || kind == .memory {
+                let sections=Dictionary(grouping:records,by:\.group)
                 ForEach(groups, id: \.self) { group in
                     Section(group) {
-                        ForEach(records.filter { $0.group == group }) { item in
+                        ForEach(sections[group] ?? []) { item in
                             itemRow(item)
                         }
                     }
@@ -559,7 +616,11 @@ private struct ArchiveEditor: View {
                     ForEach(records) { item in itemRow(item) }
                         .onMove { from, to in
                             var all = shelf.items(kind)
-                            all.move(fromOffsets: from, toOffset: to)
+                            var visible=records
+                            let ids=Set(visible.map(\.id))
+                            visible.move(fromOffsets:from,toOffset:to)
+                            var iterator=visible.makeIterator()
+                            for i in all.indices where ids.contains(all[i].id) { if let item=iterator.next(){all[i]=item} }
                             shelf.replace(kind, all)
                         }
                 }
@@ -621,9 +682,9 @@ private struct ArchiveEditor: View {
                 shelf.upsert(kind, updated)
             })).labelsHidden().fixedSize()
         }
-        .swipeActions {
+        .swipeActions(allowsFullSwipe:false) {
             Button("删除", role: .destructive) {
-                shelf.replace(kind, shelf.items(kind).filter { $0.id != item.id })
+                do {try shelf.discard(kind,ids:[item.id],name:item.title);app.notice("已移至最近删除")} catch {app.notice(error.localizedDescription)}
             }
         }
     }
@@ -664,7 +725,7 @@ private struct ArchiveDraft: View {
                     } else {
                         Picker("适用世界",selection:$item.world) {
                             Text("全部世界").tag(-1)
-                            ForEach(app.worlds.indices,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
+                            ForEach(app.worldIDs,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
                         }
                     }
                     if kind == .lore || kind == .memory {
@@ -673,7 +734,8 @@ private struct ArchiveDraft: View {
                             TextField("新分组名", text: $item.group).multilineTextAlignment(.trailing)
                             if !groups.isEmpty {
                                 Menu {
-                                    ForEach(groups, id: \.self) { group in Button(group) { item.group = group } }
+                                    let sections=Dictionary(grouping:records,by:\.group)
+                ForEach(groups, id: \.self) { group in Button(group) { item.group = group } }
                                 } label: { Image(systemName: "chevron.down.circle") }.accessibilityLabel("选择分组")
                             }
                         }

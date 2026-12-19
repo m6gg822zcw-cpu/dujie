@@ -14,7 +14,7 @@ for key in ['spring','title']+['cast'+str(i) for i in range(4)]+['scene'+str(i) 
 icons=[f.name for f in sorted(p.glob('Icon*.png'))]
 doc=dict(CFBundleIdentifier='app.dujie.chunting.preview',CFBundleDisplayName='软饭馆·春庭',
     CFBundleName='春庭',CFBundleDevelopmentRegion='zh_CN',CFBundleLocalizations=['zh-Hans'],
-    CFBundleVersion='4',CFBundleShortVersionString='2.0.0',CFBundleExecutable='Chunting',
+    CFBundleVersion='9',CFBundleShortVersionString='2.0.0',CFBundleExecutable='Chunting',
     CFBundleInfoDictionaryVersion='6.0',CFBundlePackageType='APPL',CFBundleSupportedPlatforms=['iPhoneOS'],
     MinimumOSVersion='17.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
     UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
@@ -31,13 +31,13 @@ if [[ "${1:-}" == "resources" ]];then exit 0;fi
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 xcrun --sdk iphoneos swiftc -target arm64-apple-ios17.0 -sdk "$SDK" -parse-as-library \
  -swift-version 5 -module-name Chunting -O -whole-module-optimization \
- -framework Foundation -framework SwiftUI -framework UIKit -framework WebKit -framework UniformTypeIdentifiers -lcompression \
+ -framework Foundation -framework SwiftUI -framework UIKit -framework WebKit -framework UniformTypeIdentifiers -lcompression -lsqlite3 -framework NaturalLanguage -framework JavaScriptCore \
  -Xlinker -no_adhoc_codesign -Xlinker -rpath -Xlinker @executable_path/Frameworks \
  NativePreview/*.swift -o "$APP/Chunting"
 xcrun otool -L "$APP/Chunting" > build/frameworks.txt
 grep -q 'WebKit.framework' build/frameworks.txt
 if xcrun otool -l "$APP/Chunting" |grep -q LC_CODE_SIGNATURE;then exit 2;fi
 cd build/Native
-zip -q -r -X RuanFanGuan-Chunting-2.0.0-b4-unsigned.ipa Payload
-unzip -tq RuanFanGuan-Chunting-2.0.0-b4-unsigned.ipa
-shasum -a 256 RuanFanGuan-Chunting-2.0.0-b4-unsigned.ipa
+zip -q -r -X RuanFanGuan-Chunting-2.0.0-b9-unsigned.ipa Payload
+unzip -tq RuanFanGuan-Chunting-2.0.0-b9-unsigned.ipa
+shasum -a 256 RuanFanGuan-Chunting-2.0.0-b9-unsigned.ipa

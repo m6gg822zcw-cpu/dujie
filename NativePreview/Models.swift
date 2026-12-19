@@ -108,8 +108,8 @@ final class ModelHub: ObservableObject {
         get { settings.multi }
         set { if newValue != settings.multi { settings.multi = newValue } }
     }
-    func link(for actor: Int) -> ModelLink? {
-        let id = (multi ? settings.roles[actor] : nil) ?? settings.primary
+    func link(for actor: Int, multi: Bool? = nil) -> ModelLink? {
+        let id = ((multi ?? self.multi) ? settings.roles[actor] : nil) ?? settings.primary
         return settings.links.first { $0.id == id }
     }
     func secret(_ link: ModelLink, typed: String, forget: Bool) throws -> String {
@@ -149,18 +149,18 @@ final class ModelHub: ObservableObject {
         if used || state.links.isEmpty { state.enabled = false }
         settings = state
     }
-    func body(actor: Int, messages: [[String: String]], streaming: Bool, pretty: Bool = false) throws -> Data {
-        guard let choice = link(for: actor) else { throw ModelProblem("请先选择模型接口。") }
+    func body(actor: Int, messages: [[String: String]], streaming: Bool, pretty: Bool = false, multi: Bool? = nil) throws -> Data {
+        guard let choice = link(for: actor, multi: multi) else { throw ModelProblem("请先选择模型接口。") }
         var json: [String: Any] = ["model": choice.model, "stream": streaming, "messages": messages]
         for (key, value) in Compendium.parameters { json[key] = value }
         return try JSONSerialization.data(withJSONObject: json, options: pretty ? [.prettyPrinted, .sortedKeys] : [])
     }
-    func request(actor: Int, messages: [[String: String]], streaming: Bool) throws -> URLRequest? {
+    func request(actor: Int, messages: [[String: String]], streaming: Bool, multi: Bool? = nil) throws -> URLRequest? {
         guard enabled else { return nil }
-        guard let choice = link(for: actor) else { throw ModelProblem("请在「我的」里配置模型接口。") }
+        guard let choice = link(for: actor, multi: multi) else { throw ModelProblem("请在「我的」里配置模型接口。") }
         let token = choice.keyed ? try ModelCredentials.read(choice.id) : ""
         var r = try choice.baseRequest(secret: token)
-        r.httpBody = try body(actor: actor, messages: messages, streaming: streaming)
+        r.httpBody = try body(actor: actor, messages: messages, streaming: streaming, multi: multi)
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.setValue(streaming ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
         return r
@@ -210,59 +210,187 @@ enum RoleTransport {
     struct Chunk {
         var text = ""
         var finished = false
+        var reason = ""
+        var usage: Int?
+        var charge: Double?
     }
     static func parse(_ raw: String) throws -> Chunk {
-        if raw.trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" { return Chunk(finished: true) }
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines) == "[DONE]" { return Chunk(finished: true, reason:"done") }
         guard let payload = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else {
             throw ModelProblem("接口没有返回有效的聊天数据。")
         }
         if payload["error"] != nil && !(payload["error"] is NSNull) {
             throw ModelProblem("接口返回错误，请检查模型、密钥与参数。")
         }
-        guard let choice = (payload["choices"] as? [[String: Any]])?.first else { return Chunk() }
+        let counters = payload["usage"] as? [String:Any]
+        let usage = counters?["total_tokens"] as? Int
+        let charge = counters?["cost"] as? Double
+        guard let choice = (payload["choices"] as? [[String: Any]])?.first else { return Chunk(usage:usage,charge:charge) }
         let data = (choice["delta"] ?? choice["message"]) as? [String: Any]
         let content = data?["content"] ?? choice["text"]
         let pieces = content as? [[String: Any]]
         let text = (content as? String) ?? pieces?.compactMap { $0["text"] as? String }.joined() ?? ""
-        return Chunk(text: text, finished: choice["finish_reason"] as? String != nil)
+        let reason = choice["finish_reason"] as? String ?? ""
+        return Chunk(text:text, finished:!reason.isEmpty, reason:reason, usage:usage,charge:charge)
     }
 
-    static func send(_ request: URLRequest, streaming: Bool, onText: @escaping @MainActor (String) -> Void) async throws {
-        let (bytes, response) = try await session.bytes(for: request)
-        defer { bytes.task.cancel() }
-        try check(response)
-        var sawSSE = false
-        var sent = false
-        var buffer = ""
-        var length = 0
-        var pending = ""
-        var last = ContinuousClock.now
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            length += line.utf8.count
-            guard length <= 32 * 1024 * 1024 else { throw ModelProblem("单次回复过长，请缩短输出。") }
-            if line.isEmpty || line.hasPrefix(":") || line.hasPrefix("event:") || line.hasPrefix("id:") || line.hasPrefix("retry:") { continue }
-            guard line.hasPrefix("data:") else {
-                if !sawSSE { buffer += line }
-                continue
-            }
-            sawSSE = true
-            let value = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if value.isEmpty { continue }
-            let item = try parse(value)
-            pending += item.text
-            if streaming, !pending.isEmpty, !sent || last.duration(to: .now) >= .milliseconds(32) {
-                try Task.checkCancellation()
-                await onText(pending)
-                pending = ""
-                sent = true
-                last = .now
-            }
-            if item.finished { break }
+    // Parse wire bytes directly. Some line sequences collapse the empty line
+    // that separates events, and a single UTF-8 character can span packets.
+    struct EventReader {
+        init() {}
+        var eventStream = false
+        private var line = Data()
+        private var fields = [String]()
+        private var whole = Data()
+        private var afterCR = false
+        private var seen = 0
+        private var first = true
+        mutating func consume(_ byte:UInt8) throws -> Chunk? {
+            seen += 1
+            guard seen <= 32 * 1024 * 1024 else {throw ModelProblem("单次回复超过 32 MB。")}
+            if afterCR && byte==10 {afterCR=false;return nil}
+            afterCR = byte==13
+            if byte==10 || byte==13 {return try completeLine()}
+            line.append(byte)
+            return nil
         }
-        try Task.checkCancellation()
-        if !sawSSE, !buffer.isEmpty { pending = try parse(buffer).text }
-        if !pending.isEmpty { await onText(pending); sent = true }
-        if !sent { throw ModelProblem("模型没有返回对白或正文，请检查模型和请求格式。") }
+        private mutating func completeLine() throws -> Chunk? {
+            guard var string=String(data:line,encoding:.utf8) else {throw ModelProblem("接口返回的内容不是有效的 UTF-8。")}
+            line.removeAll(keepingCapacity:true)
+            if first {
+                first=false
+                if string.first=="\u{feff}" {string.removeFirst()}
+            }
+            if string.isEmpty {return try dispatch()}
+            if string.hasPrefix(":") || string.hasPrefix("event:") || string.hasPrefix("retry:") || string.hasPrefix("id:") {
+                eventStream=true
+                return nil
+            }
+            if string.hasPrefix("data:") || string=="data" {
+                eventStream=true
+                var value=string.dropFirst(5)
+                if value.first==" " {value=value.dropFirst()}
+                // Also accept legacy gateways without a blank separator when
+                // the preceding line is already a complete JSON object.
+                var pending:Chunk?
+                if !fields.isEmpty && (value.first=="{" || value=="[DONE]"),
+                   let prior=try? RoleTransport.parse(fields.joined(separator:"\n")) {
+                    pending=prior
+                    fields.removeAll(keepingCapacity:true)
+                }
+                fields.append(String(value))
+                return pending
+            }
+            if !eventStream {whole.append(contentsOf:string.utf8);whole.append(10)}
+            return nil
+        }
+        private mutating func dispatch() throws -> Chunk? {
+            guard !fields.isEmpty else {return nil}
+            let raw=fields.joined(separator:"\n")
+            fields.removeAll(keepingCapacity:true)
+            if raw.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {return nil}
+            return try RoleTransport.parse(raw)
+        }
+        mutating func finish() throws -> [Chunk] {
+            var out=[Chunk]()
+            if !line.isEmpty,let item=try completeLine() {out.append(item)}
+            if let item=try dispatch(){out.append(item)}
+            if !eventStream && !whole.isEmpty {out.append(try RoleTransport.parse(String(decoding:whole,as:UTF8.self)))}
+            return out
+        }
+    }
+
+    struct Timing {
+        var bytes=0
+        var firstByte:Int?
+        var firstContent:Int?
+        var end:Int?
+        var mime=""
+        var mode=""
+        var reason=""
+        var usage:Int?
+        var charge:Double?
+        var events=0
+    }
+    static func send(_ request: URLRequest, streaming: Bool, onText: @escaping @MainActor (String) -> Void) async throws {
+        try await receive(request,streaming:streaming,timing:{_ in},onText:onText)
+    }
+    static func receive(_ request:URLRequest,streaming:Bool,timing:@escaping @MainActor (Timing)->Void,
+                        onText:@escaping @MainActor (String)->Void) async throws {
+        let start=ProcessInfo.processInfo.systemUptime
+        func elapsed()->Int {Int((ProcessInfo.processInfo.systemUptime-start)*1000)}
+        var reader=EventReader()
+        var stats=Timing()
+        var buffer=""
+        var last=0
+        var sent=false
+        var ended=false
+        func emit() async {
+            guard !buffer.isEmpty else {return}
+            let part=buffer
+            buffer=""
+            sent=true
+            last=elapsed()
+            await onText(part)
+        }
+        func accept(_ piece:Chunk) async {
+            if let usage=piece.usage {stats.usage=usage}
+            if let charge=piece.charge {stats.charge=charge}
+            if ended {return}
+            if !piece.text.isEmpty {
+                stats.events+=1
+                if stats.firstContent==nil {stats.firstContent=elapsed()}
+                buffer+=piece.text
+                if streaming && (!sent || elapsed()-last>=28) {await emit()}
+            }
+            if piece.finished {ended=true;stats.reason=piece.reason}
+        }
+        do {
+            let (bytes,response)=try await session.bytes(for:request)
+            defer {bytes.task.cancel()}
+            try check(response)
+            stats.mime=response.mimeType ?? ""
+            for try await byte in bytes {
+                if stats.firstByte==nil {stats.firstByte=elapsed()}
+                if stats.bytes % 4096==0 {try Task.checkCancellation()}
+                stats.bytes+=1
+                if let piece=try reader.consume(byte) {
+                    try Task.checkCancellation()
+                    await accept(piece)
+                    if piece.reason=="done" {break}
+                    if ended {await emit()}
+                }
+            }
+            try Task.checkCancellation()
+            if !ended || reader.eventStream {
+                for item in try reader.finish() {
+                    await accept(item)
+                    if item.reason=="done" {break}
+                }
+            }
+            await emit()
+            if reader.eventStream && !ended {
+                stats.reason="EOF"
+                throw ModelProblem("连接结束但没有完成标记，已保留收到的内容。")
+            }
+            if !reader.eventStream && !ended {stats.reason="JSON"}
+            switch stats.reason {
+            case "length","max_tokens","max_output_tokens":throw ModelProblem("已到输出长度上限，可保留部分稿或调整参数重试。")
+            case "content_filter":throw ModelProblem("模型服务提前结束了输出。")
+            case "stop","done","JSON","end_turn","completed","stop_sequence":break
+            default:throw ModelProblem("回复未正常完成，已保留部分稿。")
+            }
+            guard sent else {throw ModelProblem("模型没有返回对白或正文，请检查接口与请求格式。")}
+        } catch {
+            if !Task.isCancelled {await emit()}
+            stats.mode=reader.eventStream ? "SSE":(stats.firstByte==nil ? "无正文":"JSON")
+            stats.end=elapsed()
+            if stats.reason.isEmpty {stats.reason=Task.isCancelled ? "取消":"出错"}
+            await timing(stats)
+            throw error
+        }
+        stats.mode=reader.eventStream ? "SSE":"JSON"
+        stats.end=elapsed()
+        await timing(stats)
     }
 }

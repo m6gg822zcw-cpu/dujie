@@ -8,12 +8,12 @@ import UIKit
     @Published var opened=false
     @Published var creating=false
     @Published var search=""
-    init(_ room:StoryRoom) {key=ChatKey(world:room.world,person:room.person)}
+    init(_ room:StoryRoom) {key=ChatKey(world:room.world,person:room.person,journey:room.journey)}
     func select(_ item:ChatKey,app:Studio) {
         guard app.worlds.indices.contains(item.world),app.cast.indices.contains(item.person) else {return}
         if key != item {
             ChatArchive.shared.visit(item)
-            app.featured=item.world
+            if app.worlds[item.world].removed != true {app.featured=item.world}
             key=item
         }
         close()
@@ -45,8 +45,16 @@ struct ChatView: View {
             let width=min(370,max(250,geo.size.width-55))
             let shift=min(width,max(0,(deck.opened ? width : 0)+offset))
             ZStack(alignment:.leading) {
-                RoomView(room:deck.key.room,live:archive.session(deck.key),onSidebar:show)
-                    .id(deck.key)
+                Group {
+                    let selected=deck.key
+                    if archive.needsLoad(selected) {
+                        ProgressView("正在打开会话…")
+                            .task(id:selected) { await archive.fetch(selected) }
+                    } else {
+                        RoomView(room:selected.room,live:archive.session(selected),onSidebar:show)
+                            .id(selected)
+                    }
+                }
                     .accessibilityHidden(deck.opened)
                     .allowsHitTesting(!deck.opened)
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -127,6 +135,7 @@ struct ChatView: View {
 private struct QuickChats:View {
     @EnvironmentObject var app:Studio
     @ObservedObject var deck:ChatDeck
+    @ObservedObject private var journeys=JourneyBook.shared
     @ObservedObject private var archive=ChatArchive.shared
     var select:(ChatKey)->Void
     var close:()->Void
@@ -192,7 +201,10 @@ private struct QuickChats:View {
     private func cell(_ k:ChatKey) -> some View {
         let current=deck.key==k
         let pin=archive.pinned.contains(k)
-        return Button {select(k)} label:{
+        return Button {
+            DialogueJump.shared.select(k,query:deck.search)
+            select(k)
+        } label:{
             HStack(spacing:12) {
                 Portrait(index:k.person,size:48)
                     .overlay(Circle().stroke(Color.cinnabar.opacity(current ? 0.86 : 0),lineWidth:1.3).padding(-2))
@@ -205,16 +217,16 @@ private struct QuickChats:View {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(spacing:6){
                         Text(app.cast[k.person].name).font(.body.weight(.semibold)).layoutPriority(1)
-                        Text(app.worlds[k.world].name).font(.caption).foregroundStyle(.secondary)
+                        Text(journeys.plan(k)?.title ?? app.worlds[k.world].name).font(.caption).foregroundStyle(.secondary)
                         Spacer(minLength:0)
                         if current { Image(systemName:"checkmark").font(.footnote.weight(.bold)).foregroundStyle(Color.cinnabar) }
-                        else if let date=archive.threads[k]?.updated {
+                        else if let date=archive.updated(k) {
                             Text(date,format:.dateTime.hour().minute()).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                     HStack(spacing:4) {
                         if archive.busy.contains(k) { Image(systemName:"ellipsis.bubble").foregroundStyle(Color.cinnabar) }
-                        Text(archive.preview(k)).foregroundStyle(archive.draft(k).isEmpty ? Color.secondary : Color.cinnabar)
+                        Text(archive.preview(k,matching:deck.search)).foregroundStyle(archive.draft(k).isEmpty ? Color.secondary : Color.cinnabar)
                     }.font(.subheadline)
                 }.lineLimit(1)
             }
@@ -233,13 +245,18 @@ private struct QuickChats:View {
 struct ChatPicker:View {
     @EnvironmentObject var app:Studio
     let pick:(ChatKey?)->Void
+    @State private var failure=""
+    private func create(world:Int,person:Int) {
+        do { pick(try JourneyBook.shared.create(world:world,person:person,app:app)) }
+        catch { failure=error.localizedDescription }
+    }
     var body:some View {
         NavigationStack {
             List {
-                ForEach(app.worlds.indices,id:\.self) { i in
+                ForEach(app.worlds.indices.filter {app.worlds[$0].removed != true},id:\.self) { i in
                     Section(app.worlds[i].name) {
-                        ForEach(app.cast.indices,id:\.self) { j in
-                            Button { pick(ChatKey(world:i,person:j)) } label: {
+                        ForEach(app.cast.indices.filter {app.cast[$0].removed != true},id:\.self) { j in
+                            Button { create(world:i,person:j) } label: {
                                 HStack(spacing:12) {
                                     Portrait(index:j,size:43)
                                     Text(app.cast[j].name).foregroundStyle(Color.ink)
@@ -252,6 +269,9 @@ struct ChatPicker:View {
                 }
             }
             .scrollContentBackground(.hidden).background(Color.paper)
+            .alert("无法新建会话",isPresented:Binding(get:{!failure.isEmpty},set:{if !$0 {failure=""}})) {
+                Button("好",role:.cancel){}
+            } message: { Text(failure) }
             .navigationTitle("新建会话").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { pick(nil) } } }
         }.presentationDetents([.medium,.large])

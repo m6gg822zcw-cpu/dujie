@@ -130,7 +130,7 @@ struct SpringHome: View {
     private func cover(_ width:CGFloat,_ height:CGFloat,_ safe:CGFloat)->some View {
         ZStack(alignment:.top){
             TabView(selection:$app.featured){
-                ForEach(app.worlds.indices,id:\.self){ i in
+                ForEach(app.worldIDs,id:\.self){ i in
                     CoverPage(index:i,w:width,h:height,safe:safe).tag(i)
                 }
             }.tabViewStyle(.page(indexDisplayMode:.never))
@@ -144,7 +144,7 @@ struct SpringHome: View {
                 smallAction("plus","新建或导入"){app.make()}
             }.padding(.horizontal,20).padding(.top,safe+6)
             HStack(spacing:5){
-                ForEach(app.worlds.indices.prefix(8),id:\.self){ i in
+                ForEach(app.worldIDs.prefix(8),id:\.self){ i in
                     Capsule().fill(app.featured == i ? Color.cinnabar : Color.ink.opacity(0.20))
                         .frame(width:i == app.featured ? 16 : 5,height:4.5)
                 }
@@ -167,7 +167,7 @@ struct SpringHome: View {
             HomeHeading(title:"同行之人",link:"全部角色"){app.open(.people)}
             ScrollView(.horizontal) {
                 HStack(spacing:16) {
-                    ForEach(app.cast.indices,id:\.self){ i in
+                    ForEach(app.personIDs,id:\.self){ i in
                         Button {app.open(.person(i))} label:{
                             VStack(spacing:8){
                                 Portrait(index:i,size:size)
@@ -191,7 +191,7 @@ struct SpringHome: View {
             HomeHeading(title:"世界图鉴",link:"查看全部"){app.open(.gallery)}
             ScrollView(.horizontal){
                 LazyHStack(spacing:12){
-                    ForEach(app.worlds.indices,id:\.self){ i in
+                    ForEach(app.worldIDs,id:\.self){ i in
                         Button {app.open(.world(i))} label:{
                             ZStack(alignment:.bottomLeading){
                                 art(app.worlds[i].art).resizable().scaledToFill().frame(width:w,height:h)

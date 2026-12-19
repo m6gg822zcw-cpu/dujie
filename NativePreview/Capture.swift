@@ -129,6 +129,26 @@ private enum NativeDemoCapture {
         guard shelf.prompts.count==before.count+92,shelf.prompts.suffix(92).filter({$0.active}).count==90,
               shelf.prompts.last?.body.utf8.count==samples[3].utf8.count+padding else {throw ModelProblem("追加导入失败")}
         try await save("importresult",in:destination,settle:2350)
+        navigate(app,at:3,route:.materials)
+        try await save("materials",in:destination,settle:950)
+        let ids=Set(shelf.prompts.suffix(92).map(\.id))
+        desk.receive(file,app:app)
+        try await waitForInput(desk)
+        desk.append(app)
+        guard shelf.prompts.count==before.count+92,desk.saved.contains("已导入过") else {throw ModelProblem("重复导入未拦截")}
+        try shelf.discard(.preset,ids:ids,name:"演示预设")
+        guard let bin=shelf.deleted.first,bin.items.count==92,shelf.prompts.count==before.count else {throw ModelProblem("整组删除失败")}
+        try shelf.finishRemoval(bin.id,purge:false)
+        guard Set(shelf.prompts.suffix(92).map(\.id))==ids else {throw ModelProblem("恢复改变了条目 ID")}
+        try shelf.discard(.preset,ids:ids,name:"演示预设")
+        guard let last=shelf.deleted.first else {throw ModelProblem("最近删除为空")}
+        try shelf.finishRemoval(last.id,purge:true)
+        guard !shelf.deleted.contains(where:{$0.id==last.id}) else {throw ModelProblem("彻底删除失败")}
+        try LocalImports.discard(file)
+        guard let trashed=LocalImports.files().first(where:{$0.lastPathComponent==file.lastPathComponent}) else {throw ModelProblem("本机文件删除失败")}
+        try LocalImports.finish(trashed,purge:false)
+        guard try Data(contentsOf:file)==data else {throw ModelProblem("本机文件恢复不完整")}
+        Compendium.selectWorldPreset("",world:desk.target)
         shelf.replace(.preset,before)
         desk.paste("雨落城南。",app:app)
         try await waitForInput(desk)
@@ -319,7 +339,7 @@ private enum NativeDemoCapture {
             try await save("profile", in: destination)
             let profile: [(String, Route)] = [
                 ("persona", .persona), ("connections", .connections), ("plugins", .plugins),
-                ("saves", .saves), ("appearance", .appearance), ("imports", .imports), ("about", .about)
+                ("backups",.backups),("archiveoptions",.archiveOptions),("requests",.requests),("saves", .saves), ("appearance", .appearance), ("imports", .imports), ("about", .about)
             ]
             for (stem, route) in profile {
                 navigate(app, at: 3, route: route)
@@ -334,6 +354,13 @@ private enum NativeDemoCapture {
             try await save("search", in: destination)
             try "Testing conversation isolation and rendering".write(to:destination.appendingPathComponent("capture-progress.txt"),atomically:true,encoding:.utf8)
             try await ChatChecks.check(app)
+            try "Checking migration and recovery".write(to:destination.appendingPathComponent("capture-progress.txt"),atomically:true,encoding:.utf8)
+            try await ChatDatabaseChecks.run()
+            try RequestChecks.check()
+            try JourneyChecks.run()
+            try "Checking prompt and plugin runtime".write(to:destination.appendingPathComponent("capture-progress.txt"),atomically:true,encoding:.utf8)
+            try await PresetChecks.run()
+            try PluginRPCChecks.check()
             try "Testing plugin imports and panel".write(to:destination.appendingPathComponent("capture-progress.txt"),atomically:true,encoding:.utf8)
             try await checkPlugins(app, destination: destination)
             try "OK\n".write(to: outcome, atomically: true, encoding: .utf8)

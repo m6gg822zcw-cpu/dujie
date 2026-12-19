@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-private struct LocalExtension {
+private struct LocalExtension: Codable {
     var detail: String
     var symbol: String
     var rights: [String]
@@ -12,12 +12,31 @@ private struct LocalExtension {
 
 private final class ProfileSession: ObservableObject {
     static let shared = ProfileSession()
+    private let key="b9.rights"
+    private init() {
+        if let bytes=UserDefaults.standard.data(forKey:key),
+           let restored=try? JSONDecoder().decode([LocalExtension].self,from:bytes),restored.count==extensions.count {
+            for i in extensions.indices where restored[i].rights==extensions[i].rights && restored[i].grants.count==extensions[i].rights.count {
+                extensions[i].grants=restored[i].grants
+            }
+        }
+    }
     @Published var extensions: [LocalExtension] = [
-        .init(detail: "为当前对话插入内置场景图", symbol: "paintbrush.pointed.fill", rights: ["读取所选消息", "访问绘图服务", "写入图库"], grants: [1,0,0]),
+        .init(detail: "为当前对话插入内置场景图", symbol: "paintbrush.pointed.fill", rights: ["读取所选消息", "查看内置场景", "插入场景图"], grants: [1,1,1]),
         .init(detail: "在对话中记录旅途见闻", symbol: "book.closed.fill", rights: ["读取对话", "写入笔记"], grants: [1,1]),
-        .init(detail: "整理旧对话，提取关键记忆", symbol: "brain.head.profile", rights: ["读取对话", "更新世界书"], grants: [0,0])
-    ]
+        .init(detail: "整理旧对话，提取关键记忆", symbol: "brain.head.profile", rights: ["读取对话", "保存摘录"], grants: [1,1])
+    ] {
+        didSet {if let data=try? JSONEncoder().encode(extensions){ UserDefaults.standard.set(data,forKey:key) }}
+    }
     @Published var loadedSamples: Set<String> = []
+}
+
+@MainActor enum BuiltinRights {
+    static func allowed(_ tool:Int,_ right:Int)->Bool {
+        let collection=ProfileSession.shared.extensions
+        guard collection.indices.contains(tool),collection[tool].grants.indices.contains(right) else {return false}
+        return collection[tool].grants[right]==1
+    }
 }
 
 private struct ProfileLabel: View {
@@ -105,8 +124,10 @@ struct ProfileView: View {
             }
             Section {
                 row(.saves, "旅途存档", "bookmark", .cinnabar, "\(app.saves.count) 份")
-                row(.gallery, "我的世界", "globe.asia.australia", herb, "\(app.worlds.count) 个")
+                row(.gallery, "我的世界", "globe.asia.australia", herb, "\(app.worldIDs.count) 个")
                 row(.imports, "导入资料", "square.and.arrow.down", indigoLeaf)
+                row(.materials, "已导入与最近删除", "folder", herb)
+                row(.backups, "存档与备份", "externaldrive", indigoLeaf)
             }
             Section {
                 row(.connections, "模型与接口", "network", indigoLeaf, hub.enabled ? (app.multi ? "分角色" : "共用模型") : "离线剧情")
@@ -153,7 +174,7 @@ private struct IdentityEditor: View {
                     Portrait(index: avatar, size: 96)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 15) {
-                            ForEach(app.cast.indices, id: \.self) { i in
+                            ForEach(app.personIDs, id: \.self) { i in
                                 Button {
                                     avatar = i
                                 } label: {
@@ -201,7 +222,7 @@ private struct ConnectionsPanel: View {
     @EnvironmentObject var app: Studio
     @ObservedObject private var hub = ModelHub.shared
     @State private var editing: ModelLink?
-    @State private var preview = false
+
     private var links: [ModelLink] { hub.settings.links }
     private func selector(_ name: String, actor: Int? = nil) -> some View {
         let binding = Binding<UUID?>(
@@ -229,7 +250,7 @@ private struct ConnectionsPanel: View {
                     }.pickerStyle(.segmented)
                     selector(app.multi ? "默认接口" : "所有角色")
                     if app.multi {
-                        ForEach(app.cast.indices, id: \.self) { n in
+                        ForEach(app.personIDs, id: \.self) { n in
                             HStack(spacing: 10) {
                                 Portrait(index: n, size: 34)
                                 selector(app.cast[n].name, actor: n)
@@ -261,7 +282,7 @@ private struct ConnectionsPanel: View {
             } header: { Text("模型接口") } footer: { Text("支持 OpenAI 兼容的 Chat Completions 接口。密钥保存在本机钥匙串中。") }
             Section {
                 Toggle("流式输出", isOn: $app.streaming)
-                if !links.isEmpty { Button("查看请求示例") { preview = true } }
+                NavigationLink(value:Route.requests) {Label("请求对照与诊断",systemImage:"waveform.path.ecg")}
             } footer: { Text("温度与生成长度等参数在「典藏 → 设定 → 预设」中调整。") }
         }
         .settingsPage("模型与接口")
@@ -269,9 +290,7 @@ private struct ConnectionsPanel: View {
         .sheet(item: $editing) { link in
             NavigationStack { LinkEditor(draft: link) }.tint(Color.cinnabar)
         }
-        .sheet(isPresented: $preview) {
-            NavigationStack { RequestPreview() }.presentationDetents([.medium, .large])
-        }
+
     }
 }
 
@@ -377,35 +396,10 @@ private struct LinkEditor: View {
     }
 }
 
-private struct RequestPreview: View {
-    @EnvironmentObject var app: Studio
-    @Environment(\.dismiss) var dismiss
-    @ObservedObject private var hub = ModelHub.shared
-    @State private var actor = 0
-    private var request: String {
-        guard app.cast.indices.contains(actor) else { return "" }
-        let messages = [["role":"system","content":"你是\(app.cast[actor].name)，预设为\(app.currentPreset)。"],["role":"user","content":"什么动静？"]]
-        do {
-            let bytes = try hub.body(actor: actor, messages: messages, streaming: app.streaming, pretty: true)
-            return String(decoding: bytes, as: UTF8.self)
-        } catch { return error.localizedDescription }
-    }
-    var body: some View {
-        Form {
-            Picker("角色", selection: $actor) {
-                ForEach(app.cast.indices, id: \.self) { i in Text(app.cast[i].name).tag(i) }
-            }
-            Section {
-                Text(request).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-            } footer: { Text("按当前设置生成示例消息，不会向接口发送请求。") }
-        }.settingsPage("请求示例")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-    }
-}
-
 private struct ExtensionsPanel: View {
     @EnvironmentObject var app: Studio
     @ObservedObject private var data = ProfileSession.shared
+    @ObservedObject private var shelf = ArchiveStore.shared
     @State private var editing: SelectionIndex?
     private func row(_ i: Int) -> some View {
         let ext = data.extensions[i]
@@ -428,7 +422,7 @@ private struct ExtensionsPanel: View {
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            Toggle("启用\(app.pluginNames[i])", isOn: $app.plugins[i]).labelsHidden()
+            Toggle("启用\(app.pluginNames[i])", isOn: i == 2 ? $shelf.autoMemo : $app.plugins[i]).labelsHidden()
         }.padding(.vertical, 8)
     }
     var body: some View {
@@ -440,10 +434,11 @@ private struct ExtensionsPanel: View {
                 Text("内置工具")
             }
         }.settingsPage("插件与权限")
+            .onChange(of:shelf.autoMemo,initial:true) {_,on in if app.plugins.indices.contains(2) && app.plugins[2] != on { app.plugins[2]=on }}
             .sheet(item: $editing) { selection in
                 let i = selection.id
                 NavigationStack {
-                    PermissionPanel(name: app.pluginNames[i], enabled: $app.plugins[i], item: $data.extensions[i])
+                    PermissionPanel(name: app.pluginNames[i], enabled: i == 2 ? $shelf.autoMemo : $app.plugins[i], item: $data.extensions[i])
                 }.presentationDetents([.medium, .large])
             }
     }
@@ -458,21 +453,21 @@ private struct PermissionPanel: View {
         Form {
             Section {
                 Toggle("启用插件", isOn: $enabled)
-                Toggle("进入会话时自动挂载", isOn: $item.automatic).disabled(!enabled)
+
             }
             Section {
                 ForEach(item.rights.indices, id: \.self) { n in
                     Picker(item.rights[n], selection: $item.grants[n]) {
-                        Text("每次询问").tag(0)
+
                         Text("始终允许").tag(1)
                         Text("拒绝").tag(2)
                     }
                 }
-            } header: { Text("权限") } footer: { Text("选择「始终允许」后，此项权限不再询问。") }
+            } header: { Text("权限") } footer: { Text("选择拒绝后，对应功能将暂停，随时可重新允许。") }
             Section {
                 Button("重置权限", role: .destructive) {
-                    item.grants = Array(repeating: 0, count: item.rights.count)
-                }.disabled(item.grants.allSatisfy { $0 == 0 })
+                    item.grants = Array(repeating: 2, count: item.rights.count)
+                }.disabled(item.grants.allSatisfy { $0 == 2 })
             }
         }.settingsPage(name)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -561,6 +556,9 @@ private struct ArchivePanel: View {
     }
     var body: some View {
         List {
+            Section {
+                NavigationLink(value:Route.backups) {Label("所有旅途存档与备份",systemImage:"externaldrive")}
+            } footer:{Text("在这里按角色和旅途分别恢复进度。下方是世界快捷入口。")}
             if !app.saves.isEmpty {
                 Section {
                     ForEach(app.saves.indices, id: \.self) { i in
@@ -571,7 +569,7 @@ private struct ArchivePanel: View {
         }.settingsPage("旅途存档")
             .overlay {
                 if app.saves.isEmpty {
-                    ContentUnavailableView("暂无存档", systemImage: "bookmark", description: Text("在会话中点开更多菜单，保存旅途。"))
+                    EmptyView()
                 }
             }
             .confirmationDialog("移除此份存档？", isPresented: $confirm, titleVisibility: .visible) {
@@ -593,7 +591,7 @@ private struct AboutPanel: View {
                         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                         .shadow(color: Color.cinnabar.opacity(0.12), radius: 12, y: 5)
                     Text("软饭馆").font(.system(size: 28, weight: .bold, design: .serif))
-                    Text("春庭 · 原生体验版").font(.subheadline).foregroundStyle(.secondary)
+                    Text("春庭 · 2.0.0 (9)").font(.subheadline).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 16)
             }.listRowBackground(Color.clear)
             Section {
@@ -613,6 +611,7 @@ private struct ImportPanel: View {
     @ObservedObject private var vault=PluginVault.shared
     @State private var picker=false
     @State private var confirmReplace=false
+    @State private var localRemoval:URL?
     private var replacing:Bool {current?.plugin.map {vault.revision($0.id) != nil} ?? false}
     private var current:DocumentImport.Batch? { desk.current }
 
@@ -662,9 +661,16 @@ private struct ImportPanel: View {
             Button("取消",role:.cancel) {}
             Button("替换安装",role:.destructive) {Task {await desk.install(app)}}
         } message: {
-            Text("同一标识的旧版插件及其设置、私有数据和授权将被清除。新版本需要重新启用。")
+            Text("替换前请核对插件来源。新版本保留本机配置和私有数据，需重新授权并启用。")
         }
-        .onChange(of:current?.id) {_,_ in confirmReplace=false}
+        .confirmationDialog("将春庭文件夹内的原文件移至最近删除？",isPresented:Binding(get:{localRemoval != nil},set:{if !$0 {localRemoval=nil}}),presenting:localRemoval) { url in
+            Button("移至最近删除",role:.destructive) {
+                do {try LocalImports.discard(url);desk.reset();app.notice("已移至最近删除");Task {await desk.refreshFolder()} }
+                catch {app.notice(error.localizedDescription)}
+            }
+            Button("取消",role:.cancel) {}
+        } message: { url in Text(url.lastPathComponent+"\n不会移除已经导入的典藏内容或已安装的插件。") }
+        .onChange(of:current?.id) {_,_ in confirmReplace=false;desk.link = -1;desk.enabled = current?.kind=="预设"}
         .toolbar {
             if current != nil && !desk.loading {
                 ToolbarItem(placement:.topBarTrailing) {
@@ -681,7 +687,7 @@ private struct ImportPanel: View {
                         else if replacing { confirmReplace=true }
                         else { Task {await desk.install(app)} }
                     } label:{
-                        Text(batch.plugin == nil ? "追加导入 \(batch.items.count) 项" : (replacing ? "替换插件":"安装插件")).font(.headline)
+                        Text(batch.plugin == nil ? (desk.legacyMatch ? "升级旧预设" : "导入 \(batch.items.count) 项") : (replacing ? "替换插件":"安装插件")).font(.headline)
                             .frame(maxWidth:.infinity,minHeight:35)
                     }.buttonStyle(.borderedProminent).tint(Color.cinnabar).buttonBorderShape(.capsule)
                 }.padding(.horizontal,22).padding(.vertical,10).background(.bar)
@@ -700,6 +706,9 @@ private struct ImportPanel: View {
         .onChange(of:desk.requestNavigation) {_,v in if v {picker=false} }
     }
     @ViewBuilder private var sources:some View {
+        Section {
+            NavigationLink(value:Route.materials) {Label("管理已导入资料与最近删除",systemImage:"folder")}
+        }
         Section {
             Button { picker=true } label:{
                 HStack(spacing:13) {
@@ -740,9 +749,15 @@ private struct ImportPanel: View {
                             Image(systemName:"chevron.forward").font(.caption).foregroundStyle(.tertiary)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                    .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+                        Button("删除文件",role:.destructive){localRemoval=url}
+                    }
+                    .contextMenu {
+                        Button("删除文件",systemImage:"trash",role:.destructive){localRemoval=url}
+                    }
                 }
             }
-        } header:{Text("本机文件")}
+        } header:{Text("本机文件 · 左滑可删除原件")}
           footer:{
             Text(desk.folderError.isEmpty ? "也可以把资料复制到「我的 iPhone → 软饭馆·春庭」，回到本页直接点文件名。下拉可刷新。" : desk.folderError)
         }
@@ -770,10 +785,21 @@ private struct ImportPanel: View {
                 Text(batch.source).font(.footnote)
             }
             LabeledContent("识别结果",value:"\(batch.kind) · \(batch.items.count) 项")
+            if batch.kind=="角色卡" {
+                Picker("加入世界",selection:$desk.link) {
+                    Text("暂不关联").tag(-1)
+                    ForEach(app.worldIDs,id:\.self){i in Text(app.worlds[i].name).tag(i)}
+                }
+            } else if batch.kind=="世界" {
+                Picker("同行角色",selection:$desk.link) {
+                    Text("稍后选择").tag(-1)
+                    ForEach(app.personIDs,id:\.self){i in Text(app.cast[i].name).tag(i)}
+                }
+            }
             if kind != nil {
                 Picker("适用世界",selection:$desk.target) {
                     Text("全部世界").tag(-1)
-                    ForEach(app.worlds.indices,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
+                    ForEach(app.worldIDs,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
                 }
                 if kind != .regex {
                     Toggle("沿用文件中的启用状态",isOn:$desk.enabled)
@@ -785,7 +811,8 @@ private struct ImportPanel: View {
                 else if kind != nil {
                     Text(desk.enabled ? "将启用 \(batch.items.filter{$0.active}.count) 项。启用的内容会随对应世界的对话发送给模型。" : "仅添加到典藏，导入的条目均为关闭状态。")
                 } else { Text("新建独立资料，同名内容会保留。") }
-                if batch.markers>0 {Text("\(batch.markers) 个空占位标记不作为正文追加。")}
+                if desk.legacyMatch {Text("检测到旧版同内容的预设。导入后将把匹配的旧条目移到最近删除，避免重复注入。")}
+                if batch.markers>0 {Text("\(batch.markers) 个占位标记将按预设顺序展开。")}
                 if batch.skipped>0 {Text("已跳过 \(batch.skipped) 个空白或不支持的条目。")}
                 if batch.ignoredFiles>0 {Text("包内有 \(batch.ignoredFiles) 个文件无法识别。")}
             }

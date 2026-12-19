@@ -40,16 +40,35 @@ struct World: Codable {
     var art:String
     var members:[Int]
     var scene:Int
+    var stableID:String? = UUID().uuidString
+    var sourceName:String?
+    var importedBytes:Data?
+    var removed:Bool?
+    var purged:Bool?
 }
 struct Person: Codable {
     var name:String
     var title:String
     var bio:String
     var art:String
+    var stableID:String? = UUID().uuidString
+    var sourceName:String?
+    var importedBytes:Data?
+    var removed:Bool?
+    var purged:Bool?
+    var personality:String?
+    var scenario:String?
+    var examples:String?
+    var greeting:String?
 }
-struct StoryRoom: Identifiable { let world:Int; let person:Int; let id = UUID() }
+struct StoryRoom: Identifiable {
+    let world:Int
+    let person:Int
+    var journey:String? = nil
+    let id = UUID()
+}
 enum Route:Hashable {
-    case world(Int),person(Int),gallery,people,book,presets,regex,memory,persona,connections,plugins,appearance,saves,imports,about,create,search
+    case materials,archiveOptions,backups,requests,world(Int),person(Int),gallery,people,book,presets,regex,memory,persona,connections,plugins,appearance,saves,imports,about,create,search
 }
 final class Studio: ObservableObject {
     @Published var paths = Array(repeating:[Route](),count:4)
@@ -99,7 +118,8 @@ final class Studio: ObservableObject {
     func restoreLibrary() async throws {
         guard !savingEnabled else { return }
         let snapshot = try await Task.detached(priority: .userInitiated) {
-            try StudioLibrary.load()
+            try UpgradeSafeguard.preserve()
+            return try StudioLibrary.load()
         }.value
         try Task.checkCancellation()
         #if PREVIEW_CAPTURE
@@ -109,6 +129,16 @@ final class Studio: ObservableObject {
         snapshot?.restore(self)
         multi = ModelHub.shared.multi
         savingEnabled = true
+        var changed=false
+        for i in worlds.indices where worlds[i].stableID==nil {worlds[i].stableID=UUID().uuidString;changed=true}
+        for i in cast.indices where cast[i].stableID==nil {cast[i].stableID=UUID().uuidString;changed=true}
+        if changed {flushLibrary()}
+        if worlds[featured].removed == true { featured=worldIDs.first ?? 0 }
+        if cast[avatar].removed == true { avatar=personIDs.first ?? 0 }
+        if !UserDefaults.standard.bool(forKey:"b9.memo.synced"), plugins.indices.contains(2) {
+            plugins[2]=ArchiveStore.shared.autoMemo
+            UserDefaults.standard.set(true,forKey:"b9.memo.synced")
+        }
     }
 
     private func scheduleSave() {
@@ -141,12 +171,22 @@ final class Studio: ObservableObject {
         }
     }
 
+    var worldIDs:[Int] {worlds.indices.filter {worlds[$0].removed != true}}
+    var personIDs:[Int] {cast.indices.filter {cast[$0].removed != true}}
+    func confirmLibrary() throws {
+        guard savingEnabled else {return}
+        pendingWrite?.cancel();pendingWrite=nil
+        let state=StudioLibrary(self)
+        try StudioLibrary.writer.sync {try state.store()}
+        dirty=false
+    }
     func open(_ route:Route){ paths[tab].append(route) }
     func make(){creation = 0; creator = true}
-    func talk(world:Int,person:Int){
+    func talk(world:Int,person:Int,journey:String?=nil){
         guard worlds.indices.contains(world), cast.indices.contains(person) else {return}
-        featured = world
-        room = StoryRoom(world:world,person:person)
+        if worlds[world].purged == true || cast[person].purged == true {notice("此角色或世界已删除"); return}
+        if worlds[world].removed != true { featured = world }
+        room = StoryRoom(world:world,person:person,journey:journey)
     }
     private var version = 0
     func notice(_ text:String){
@@ -215,6 +255,10 @@ struct ChuntingShell:View {
     }
     @ViewBuilder private func destination(_ route:Route)->some View {
         switch route {
+        case .materials: MaterialLibrary()
+        case .backups: ChatStoragePanel()
+        case .requests: RequestInspector()
+        case .archiveOptions: PresetEngineSettings()
         case .search: JourneySearch()
         case .create: NewJourney()
         case .world(_),.person(_),.gallery,.people,.book,.presets,.regex,.memory: CollectionDetail(route:route)

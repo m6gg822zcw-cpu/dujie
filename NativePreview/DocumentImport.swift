@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 enum DocumentImport {
     typealias Row = [String:Any]
@@ -13,6 +14,11 @@ enum DocumentImport {
         var source = ""
         var ignoredFiles = 0
         var plugin:PluginPackage? = nil
+        var sourceData:Data? = nil
+        var personality:String? = nil
+        var scenario:String? = nil
+        var examples:String? = nil
+        var greeting:String? = nil
     }
     private static let limit = 8 * 1024 * 1024
 
@@ -91,7 +97,7 @@ enum DocumentImport {
             guard let text=String(data:bytes,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines),!text.isEmpty else {
                 throw ModelProblem("请使用含有正文的 UTF-8 文本。")
             }
-            return [Batch(kind:"世界", items:[ArchiveItem(title:title,body:text)])]
+            return [Batch(kind:"世界", items:[ArchiveItem(title:title,body:text)],sourceData:bytes)]
         }
         let prefix=String(decoding:bytes.prefix(64),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
         guard ext=="json" || prefix.hasPrefix("{") || prefix.hasPrefix("[") else {
@@ -143,7 +149,7 @@ enum DocumentImport {
     }
     private static func looksLikeLore(_ row: Row) -> Bool {
         row["key"] != nil || row["keys"] != nil || row["keywords"] != nil || row["constant"] != nil
-            || row["primaryKeys"] != nil || ["constant","keyword","vector"].contains(string(row,"strategy"))
+            || row["primaryKeys"] != nil || ["constant","keyword","vector","vectorized"].contains(string(row,"strategy"))
     }
     private static func arrange(_ prompts:[Row], sequence:Any?) throws -> [Row] {
         guard !prompts.isEmpty else { return [] }
@@ -216,28 +222,32 @@ enum DocumentImport {
         // The description on an exported preset is metadata, not an extra character or world.
         if prompts.isEmpty && (book != nil || lore.isEmpty) {
             let fields = [string(d,"description","bio","char_persona"),string(d,"personality"),string(d,"scenario"),string(d,"first_mes","firstMessage","greeting")]
-            let bio = fields.filter { !$0.isEmpty }.joined(separator:"\n\n")
+            let bio = fields.first(where:{!$0.isEmpty}) ?? ""
             let world = string(d,"world","worldview","worldView","blurb","setting","description","content","text")
             if !world.isEmpty && (fields[0].isEmpty || d["place"] != nil || d["worldName"] != nil) {
                 results.append(Batch(kind:"世界",items:[ArchiveItem(title:title,body:world)],location:string(d,"place","location","startLocation"),category:string(d,"category","genre")))
             }
             if !bio.isEmpty {
-                results.append(Batch(kind:"角色卡",items:[ArchiveItem(title:title,body:bio)],category:string(d,"title","occupation")))
+                results.append(Batch(kind:"角色卡",items:[ArchiveItem(title:title,body:bio)],category:string(d,"title","occupation"),personality:fields[1],scenario:fields[2],examples:string(d,"mes_example","mesExample","examples","example_dialogue"),greeting:fields[3]))
             }
             if !world.isEmpty && !results.contains(where: { $0.kind == "世界" }) {
                 results.append(Batch(kind:"世界",items:[ArchiveItem(title:title,body:world)],location:string(d,"place","location"),category:string(d,"category","genre")))
             }
         }
+        let checksum = SHA256.hash(data:data).map {String(format:"%02x",$0)}.joined()
         for (kind,list) in [("世界书",lore),("预设",prompts),("正则脚本",regex)] where !list.isEmpty {
             guard list.count <= 5000 else { throw ModelProblem("单次最多导入 5000 条，请拆分文件。") }
             var items = [ArchiveItem]()
             var markers = 0
-            for row in list {
-                var body = kind == "正则脚本" ? string(row,"findRegex","pattern","regex","body") : string(row,"content","body","prompt","text","value")
-                if body.isEmpty {
-                    if kind == "预设" && isMarker(row) { markers += 1 }
+            var layout = PresetPlan()
+            for (ordinal,row) in list.enumerated() {
+                if kind == "预设", isMarker(row) {
+                    layout.anchors.append(.init(slot:ordinal,kind:identifier(row),active:isActive(row)))
+                    markers += 1
                     continue
                 }
+                var body = kind == "正则脚本" ? string(row,"findRegex","pattern","regex","body") : string(row,"content","body","prompt","text","value")
+                if body.isEmpty { continue }
                 let label = string(row,"comment","scriptName","name","title","identifier")
                 var item = ArchiveItem(title:label.isEmpty ? "\(title) \(items.count+1)" : label,body:body)
                 item.active = isActive(row)
@@ -245,39 +255,64 @@ enum DocumentImport {
                 item.group = group.isEmpty ? title : group
                 if kind == "世界书" {
                     item.keys = string(row,"key","keys","keywords","primaryKeys")
-                    if row["constant"] as? Bool == true || row["alwaysActive"] as? Bool == true || row["strategy"] as? String == "constant" { item.trigger = "常驻" }
-                    else if row["vectorized"] as? Bool == true || row["strategy"] as? String == "vector" { item.trigger = "向量检索" }
                     let options = row["extensions"] as? Row ?? [:]
-                    let position = row["position"] as? Int ?? options["position"] as? Int ?? 0
-                    let marker = string(row,"position")
-                    if position == 4 || marker == "at_depth" || marker == "指定深度" { item.position = "指定深度" }
-                    else if position == 1 || marker == "after_char" || marker == "角色设定后" { item.position = "角色设定后" }
-                    item.depth = min(999,max(0,row["depth"] as? Int ?? options["depth"] as? Int ?? 1))
-                    item.priority = row["order"] as? Int ?? row["insertion_order"] as? Int ?? 100
+                    let source = book ?? d
+                    let rules = PresetLore(row:row,book:source,options:options)
+                    item.loreRules = rules
+                    if flag(row["constant"] ?? row["alwaysActive"],fallback:false) || row["strategy"] as? String == "constant" { item.trigger = "常驻" }
+                    else if flag(row["vectorized"] ?? options["vectorized"],fallback:false) || ["vector","vectorized"].contains(string(row,"strategy")) { item.trigger = "向量检索" }
+                    let position = options["dujiePosition"] ?? row["injectionPosition"] ?? row["position"] ?? options["position"]
+                    item.position = PresetLore.position(identifier(position))
+                    item.depth = PresetLore.number(row["injectionDepth"] ?? row["depth"] ?? options["depth"],1)
+                    item.priority = PresetLore.number(row["order"] ?? row["insertion_order"] ?? row["priority"],100,cap:1_000_000)
+                    item.role = PresetLore.role(identifier(row["injectionRole"] ?? row["role"] ?? options["role"]))
+                    item.active = item.active && flag(source["enabled"])
+                    item.group = string(row,"folder","groupName").isEmpty ? title : string(row,"folder","groupName")
                 } else if kind == "预设" {
+                    item.presetID = checksum
+                    item.presetTitle = title
+                    item.presetSlot = ordinal
+                    item.presetIdentifier = identifier(row)
+                    let position = identifier(row["injection_position"] ?? row["injectionPosition"])
+                    if ["1","atDepth","depth","absolute"].contains(position) {
+                        item.position = "指定深度"
+                        item.depth = PresetLore.number(row["injection_depth"] ?? row["injectionDepth"],1)
+                    }
                     let role = string(row,"role").lowercased()
                     item.role = ["assistant","model","助手"].contains(role) ? "助手" : (["user","用户"].contains(role) ? "用户" : "系统")
                 } else {
                     if body.hasPrefix("/"),let end = body.lastIndex(of:"/"),end > body.startIndex {
-                        let flags = body[body.index(after:end)...].filter { "ims".contains($0) }
+                        let suffix = body[body.index(after:end)...]
+                        item.matchAll = suffix.contains("g")
+                        let flags = suffix.filter { "ims".contains($0) }
                         let pattern = String(body[body.index(after:body.startIndex)..<end])
                         body = flags.isEmpty ? pattern : "(?\(flags))" + pattern
                     }
                     if body.isEmpty { continue }
                     item.body = body
                     item.replacement = row["replaceString"] as? String ?? row["replacement"] as? String ?? ""
-                    if (row["placement"] as? [Int])?.contains(1) == true || string(row,"phase") == "发送时" { item.phase = "发送时" }
+                    item.scopes = row["placement"] as? [Int]
+                    if flag(row["promptOnly"],fallback:false) || string(row,"phase") == "发送时" ||
+                        (item.scopes?.contains(1) == true && !flag(row["markdownOnly"],fallback:false)) { item.phase = "发送时" }
                     item.active = false
                 }
                 items.append(item)
             }
             if !items.isEmpty {
+                if kind == "预设" {
+                    for k in PresetPlan.fields {
+                        if let value = (d[k] ?? wrapper?[k] ?? root[k]) as? String {layout.formats[k]=value}
+                    }
+                    layout.source = data
+                    items[0].presetPlan = layout
+                }
                 var batch = Batch(kind:kind,items:items,skipped:list.count-items.count-markers)
                 batch.markers = markers
                 results.append(batch)
             }
         }
         if results.isEmpty { throw ModelProblem("没有识别到可导入的正文、角色或条目。请检查 JSON 结构。") }
+        for i in results.indices { results[i].sourceData = data }
         return results
     }
 
