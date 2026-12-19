@@ -1,0 +1,49 @@
+name: Chunting SwiftUI Preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [preview/chunting-native]
+    paths:
+      - 'NativePreview/**'
+      - '.github/workflows/chunting.yml'
+permissions:
+  contents: read
+concurrency:
+  group: chunting-native-preview
+  cancel-in-progress: true
+jobs:
+  device:
+    name: Native preview for iPhone
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile standalone SwiftUI application
+        run: bash NativePreview/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chunting-iOS
+          path: build/Native/*.ipa
+          retention-days: 10
+          if-no-files-found: error
+  screen:
+    name: iPhone simulator
+    runs-on: macos-26-intel
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and run iPhone UI
+        run: |
+          bash NativePreview/build.sh resources
+          python3 NativePreview/capture.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Chunting-Views
+          path: build/screens/*.jpg
+          retention-days: 10
+          if-no-files-found: warn
