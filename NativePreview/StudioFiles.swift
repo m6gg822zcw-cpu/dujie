@@ -143,6 +143,7 @@ struct StudioEntry: View {
             guard !ready else { return }
             do {
                 try await app.restoreLibrary()
+                await PluginVault.shared.load()
                 ready = true
             } catch is CancellationError {
                 return

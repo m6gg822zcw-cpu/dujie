@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import WebKit
 
 // Only defined for the simulator QA target. No capture code is linked in the
 // device preview. All files use that target's own disposable app container.
@@ -138,6 +139,108 @@ private enum NativeDemoCapture {
         try ImportZip.check()
     }
 
+    static func waitForPanel() async throws {
+        // The sidebar action must open the panel on its own. Then exercise the
+        // other registered action and the real form button inside the WebView.
+        let probe = #"""
+        (() => {
+            const panel = document.getElementById('ready-panel');
+            if (!panel) return '未加载面板';
+            if (panel.dataset.probe) return panel.dataset.probe;
+            const visible = () => !panel.hidden && panel.offsetWidth > 0 && panel.offsetHeight > 0;
+            if (!visible()) return '侧栏动作未打开面板';
+            if (getComputedStyle(panel).borderRadius !== '20px') return '面板样式未加载';
+            panel.dataset.probe = '等待输入栏动作';
+            panel.hidden = true;
+            window.tavo.plugin.emit('inputActions:studio').then(() => {
+                if (!visible()) throw new Error('输入栏动作未打开面板');
+                panel.querySelector('button[type="submit"]').click();
+                panel.dataset.probe = panel.querySelector('#note-status').textContent.startsWith('已落印')
+                    ? 'OK' : '未响应落印按钮';
+            }).catch(e => { panel.dataset.probe = String(e); });
+            return panel.dataset.probe;
+        })()
+        """#
+        var pending = false
+        var status = "插件窗口未就绪"
+        // Keep a bounded wait even if WebKit never invokes the completion.
+        for _ in 0..<120 {
+            if status == "OK" { return }
+            if !pending, let web = PluginProbe.web, web.window != nil, !web.isLoading {
+                pending = true
+                web.evaluateJavaScript(probe) { value, error in
+                    status = (value as? String) ?? error?.localizedDescription ?? "面板检查未返回结果"
+                    pending = false
+                }
+            }
+            await pause(150)
+        }
+        throw ModelProblem("插件交互检查超时 · " + status)
+    }
+
+    static func checkPlugins(_ app: Studio, destination: URL) async throws {
+        try PluginPackage.check()
+        let desk = ImportDesk.shared
+        let vault = PluginVault.shared
+        let id = "app.spring.sample"
+        let file = URL.documentsDirectory.appendingPathComponent("渡口随行笺.tpg")
+        await vault.load()
+        if vault.revision(id) != nil { try vault.remove(id) }
+        defer {
+            if vault.revision(id) != nil { try? vault.remove(id) }
+            try? FileManager.default.removeItem(at: file)
+            desk.reset()
+        }
+        try PluginFixtures.panel.write(to: file, options: .atomic)
+        await desk.refreshFolder()
+        guard desk.localFiles.contains(where: { $0.lastPathComponent == file.lastPathComponent }) else {
+            throw ModelProblem("本机文件列表缺少 TPG 插件")
+        }
+        desk.receive(file, app: app)
+        try await waitForInput(desk)
+        guard let p = desk.current?.plugin, p.id == id, desk.error.isEmpty,
+              vault.revision(id) == nil else {
+            throw ModelProblem("插件包预览失败 · " + desk.error)
+        }
+        navigate(app, at: 3, route: .imports)
+        try await save("pluginreview", in: destination)
+        await desk.install(app)
+        guard desk.installedID == id, let revision = vault.revision(id), !vault.isEnabled(id),
+              vault.grants(id).isEmpty, desk.error.isEmpty else {
+            throw ModelProblem("插件未正确安装或初始授权错误 · " + desk.error)
+        }
+        try vault.enable(id, true)
+        guard (try? vault.allow(id, permission: "file", granted: true)) == nil else {
+            throw ModelProblem("插件获得了未声明的权限")
+        }
+        try vault.allow(id, permission: "message", granted: true)
+        try vault.allow(id, permission: "message", granted: false)
+        guard vault.grants(id).isEmpty else { throw ModelProblem("撤销插件权限失败") }
+        for permission in ["message", "variable"] {
+            try vault.allow(id, permission: permission, granted: true)
+        }
+        try vault.set(id, key: "storage", value: ["note": "渡口"])
+        let restored = PluginVault()
+        await restored.load()
+        guard restored.revision(id) == revision, restored.isEnabled(id),
+              restored.grants(id) == Set(["message", "variable"]),
+              restored.values(id, key: "storage")["note"] as? String == "渡口" else {
+            throw ModelProblem("重新读取插件、授权或本地数据失败 · " + restored.error)
+        }
+        navigate(app, at: 3, route: .plugins)
+        try await save("pluginlist", in: destination, settle: 2350)
+        guard var presenter = visibleWindow()?.rootViewController else {
+            throw ModelProblem("无法找到插件窗口的宿主")
+        }
+        while let top = presenter.presentedViewController { presenter = top }
+        let launch = PluginLaunch(package: p, action: p.actions.first, key: nil)
+        let host = UIHostingController(rootView: PluginWindow(launch: launch).environmentObject(app))
+        host.modalPresentationStyle = .fullScreen
+        presenter.present(host, animated: false)
+        defer { host.dismiss(animated: false) }
+        try await waitForPanel()
+        try await save("pluginwindow", in: destination, settle: 2500)
+    }
 
     static func run(_ app: Studio) async {
         let files = FileManager.default
@@ -231,6 +334,8 @@ private enum NativeDemoCapture {
             try await save("search", in: destination)
             try "Testing conversation isolation and rendering".write(to:destination.appendingPathComponent("capture-progress.txt"),atomically:true,encoding:.utf8)
             try await ChatChecks.check(app)
+            try "Testing plugin imports and panel".write(to:destination.appendingPathComponent("capture-progress.txt"),atomically:true,encoding:.utf8)
+            try await checkPlugins(app, destination: destination)
             try "OK\n".write(to: outcome, atomically: true, encoding: .utf8)
         } catch {
             try? ("ERROR " + error.localizedDescription).write(to: outcome, atomically: true, encoding: .utf8)

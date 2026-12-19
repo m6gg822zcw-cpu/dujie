@@ -316,6 +316,7 @@ struct RoomView:View {
             }
             .lineLimit(1).minimumScaleFactor(0.78)
             Spacer(minLength:0)
+            ChatPluginButton(key:key)
             Button { panel = .cast } label: { topIcon("person.2") }.accessibilityLabel("切换说话人")
             Menu {
                 Button { save() } label: { Label("保存进度",systemImage:"bookmark") }.disabled(running)

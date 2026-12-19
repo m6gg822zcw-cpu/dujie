@@ -14,12 +14,15 @@ for key in ['spring','title']+['cast'+str(i) for i in range(4)]+['scene'+str(i) 
 icons=[f.name for f in sorted(p.glob('Icon*.png'))]
 doc=dict(CFBundleIdentifier='app.dujie.chunting.preview',CFBundleDisplayName='软饭馆·春庭',
     CFBundleName='春庭',CFBundleDevelopmentRegion='zh_CN',CFBundleLocalizations=['zh-Hans'],
-    CFBundleVersion='3',CFBundleShortVersionString='2.0.0',CFBundleExecutable='Chunting',
+    CFBundleVersion='4',CFBundleShortVersionString='2.0.0',CFBundleExecutable='Chunting',
     CFBundleInfoDictionaryVersion='6.0',CFBundlePackageType='APPL',CFBundleSupportedPlatforms=['iPhoneOS'],
     MinimumOSVersion='17.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
     UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
+    UTImportedTypeDeclarations=[dict(UTTypeIdentifier='app.dujie.tavo.plugin',UTTypeDescription='Tavo 插件',
+        UTTypeConformsTo=['public.zip-archive','public.data'],UTTypeTagSpecification={
+            'public.filename-extension':['tpg'],'public.mime-type':'application/x-tavo-plugin'})],
     CFBundleDocumentTypes=[dict(CFBundleTypeName='春庭资料',CFBundleTypeRole='Viewer',LSHandlerRank='Alternate',
-        LSItemContentTypes=['public.json','public.plain-text','public.utf8-plain-text','public.zip-archive','com.pkware.zip-archive'])],
+        LSItemContentTypes=['public.json','public.plain-text','public.utf8-plain-text','public.zip-archive','com.pkware.zip-archive','app.dujie.tavo.plugin'])],
     UIRequiredDeviceCapabilities=['arm64'],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait'],
     CFBundleIconFiles=icons,CFBundleIcons=dict(CFBundlePrimaryIcon=dict(CFBundleIconFiles=icons,UIPrerenderedIcon=False)))
 (p/'Info.plist').write_bytes(plistlib.dumps(doc))
@@ -28,13 +31,13 @@ if [[ "${1:-}" == "resources" ]];then exit 0;fi
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 xcrun --sdk iphoneos swiftc -target arm64-apple-ios17.0 -sdk "$SDK" -parse-as-library \
  -swift-version 5 -module-name Chunting -O -whole-module-optimization \
- -framework Foundation -framework SwiftUI -framework UIKit -framework UniformTypeIdentifiers -lcompression \
+ -framework Foundation -framework SwiftUI -framework UIKit -framework WebKit -framework UniformTypeIdentifiers -lcompression \
  -Xlinker -no_adhoc_codesign -Xlinker -rpath -Xlinker @executable_path/Frameworks \
  NativePreview/*.swift -o "$APP/Chunting"
 xcrun otool -L "$APP/Chunting" > build/frameworks.txt
-if grep -q 'WebKit.framework' build/frameworks.txt;then exit 1;fi
+grep -q 'WebKit.framework' build/frameworks.txt
 if xcrun otool -l "$APP/Chunting" |grep -q LC_CODE_SIGNATURE;then exit 2;fi
 cd build/Native
-zip -q -r -X RuanFanGuan-Chunting-2.0.0-b3-unsigned.ipa Payload
-unzip -tq RuanFanGuan-Chunting-2.0.0-b3-unsigned.ipa
-shasum -a 256 RuanFanGuan-Chunting-2.0.0-b3-unsigned.ipa
+zip -q -r -X RuanFanGuan-Chunting-2.0.0-b4-unsigned.ipa Payload
+unzip -tq RuanFanGuan-Chunting-2.0.0-b4-unsigned.ipa
+shasum -a 256 RuanFanGuan-Chunting-2.0.0-b4-unsigned.ipa

@@ -8,7 +8,8 @@ struct SpringDocumentPicker: UIViewControllerRepresentable {
     var completion:(URL?)->Void
     func makeCoordinator() -> Receiver { Receiver(completion) }
     func makeUIViewController(context:Context) -> UIDocumentPickerViewController {
-        let picker=UIDocumentPickerViewController(forOpeningContentTypes:[.json,.plainText,.utf8PlainText,.zip,.data],asCopy:true)
+        let pluginType=UTType("app.dujie.tavo.plugin") ?? UTType(filenameExtension:"tpg") ?? .data
+        let picker=UIDocumentPickerViewController(forOpeningContentTypes:[pluginType,.json,.plainText,.utf8PlainText,.zip,.data],asCopy:true)
         picker.delegate=context.coordinator
         picker.allowsMultipleSelection=false
         picker.shouldShowFileExtensions=true
@@ -40,6 +41,7 @@ struct SpringDocumentPicker: UIViewControllerRepresentable {
     @Published private(set) var error=""
     @Published private(set) var batches=[DocumentImport.Batch]()
     @Published private(set) var saved=""
+    @Published private(set) var installedID:String?
     @Published var selected=0
     @Published var target = -1
     @Published var enabled=false
@@ -59,6 +61,7 @@ struct SpringDocumentPicker: UIViewControllerRepresentable {
         error=""
         file=""
         saved=""
+        installedID=nil
         loading=false
         enabled=false
     }
@@ -116,13 +119,31 @@ struct SpringDocumentPicker: UIViewControllerRepresentable {
             let fm=FileManager.default
             guard let files=try? fm.contentsOfDirectory(at:base,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles]) else {return nil}
             return files.filter { file in
-                guard ["json","txt","zip"].contains(file.pathExtension.lowercased()),
+                guard ["json","txt","zip","tpg"].contains(file.pathExtension.lowercased()),
                       let meta=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]) else { return false }
                 return meta.isRegularFile == true && meta.isSymbolicLink != true
             }.sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}
         }.value
         localFiles=result ?? []
         folderError=result==nil ? "暂时无法读取「春庭」文件夹，请下拉刷新。" : ""
+    }
+    func install(_ app:Studio) async {
+        guard let plugin=current?.plugin,!loading else {return}
+        let job=generation
+        loading=true
+        error=""
+        do {
+            try await PluginVault.shared.install(plugin)
+            guard job==generation else {return}
+            reset()
+            installedID=plugin.id
+            saved="已安装 \(plugin.name) · \(plugin.version)\n请按需授权并启用插件。"
+            app.notice("插件已安装")
+        } catch {
+            guard job==generation else {return}
+            loading=false
+            self.error=error.localizedDescription
+        }
     }
     func append(_ app:Studio) {
         guard let batch=current,let item=batch.items.first,!loading else {return}

@@ -51,6 +51,7 @@ private extension View {
 }
 
 struct ProfileView: View {
+    @ObservedObject private var vault = PluginVault.shared
     @ObservedObject private var hub = ModelHub.shared
     @EnvironmentObject var app: Studio
     private func row(_ route: Route, _ title: String, _ sf: String, _ color: Color, _ value: String = "") -> some View {
@@ -109,7 +110,7 @@ struct ProfileView: View {
             }
             Section {
                 row(.connections, "模型与接口", "network", indigoLeaf, hub.enabled ? (app.multi ? "分角色" : "共用模型") : "离线剧情")
-                row(.plugins, "插件与权限", "puzzlepiece.extension", herb, "\(app.plugins.filter { $0 }.count) 个已启用")
+                row(.plugins, "插件与权限", "puzzlepiece.extension", herb, "\(app.plugins.filter { $0 }.count + vault.packages.filter { vault.isEnabled($0.id) }.count) 个已启用")
                 row(.appearance, "外观与阅读", "textformat.size", persimmon)
             }
             Section {
@@ -432,17 +433,11 @@ private struct ExtensionsPanel: View {
     }
     var body: some View {
         Form {
+            PluginListSection()
             Section {
                 ForEach(data.extensions.indices, id: \.self) { i in row(i) }
             } header: {
-                Text("已安装")
-            } footer: {
-                Text("可预览内置工具的权限设置。此版暂未接入第三方插件。")
-            }
-            Section {
-                Button {
-                    app.open(.imports)
-                } label: { Label("导入角色、世界与预设", systemImage: "square.and.arrow.down") }
+                Text("内置工具")
             }
         }.settingsPage("插件与权限")
             .sheet(item: $editing) { selection in
@@ -615,7 +610,10 @@ private struct ImportPanel: View {
     @EnvironmentObject var app:Studio
     @Environment(\.scenePhase) private var phase
     @ObservedObject private var desk=ImportDesk.shared
+    @ObservedObject private var vault=PluginVault.shared
     @State private var picker=false
+    @State private var confirmReplace=false
+    private var replacing:Bool {current?.plugin.map {vault.revision($0.id) != nil} ?? false}
     private var current:DocumentImport.Batch? { desk.current }
 
     var body:some View {
@@ -624,6 +622,11 @@ private struct ImportPanel: View {
                 Section {
                     Label(desk.saved,systemImage:"checkmark.circle.fill")
                         .font(.subheadline.weight(.medium)).foregroundStyle(herb)
+                    if let id=desk.installedID,vault.revision(id) != nil {
+                        NavigationLink {PluginDetail(id:id)} label:{
+                            Label("管理插件与权限",systemImage:"puzzlepiece.extension")
+                        }
+                    }
                 }
             }
             if desk.loading {
@@ -631,11 +634,11 @@ private struct ImportPanel: View {
                     HStack(spacing:12) {
                         ProgressView()
                         VStack(alignment:.leading,spacing:5) {
-                            Text("正在读取资料").font(.headline)
+                            Text(current?.plugin == nil ? "正在读取资料":"正在安装插件").font(.headline)
                             Text(desk.file).lineLimit(2).font(.footnote).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("取消"){desk.reset()}.buttonStyle(.borderless)
+                        if current?.plugin == nil {Button("取消"){desk.reset()}.buttonStyle(.borderless)}
                     }.padding(.vertical,5)
                 }
             } else {
@@ -645,27 +648,40 @@ private struct ImportPanel: View {
                         Text(desk.error).foregroundStyle(Color.cinnabar).font(.subheadline)
                     }
                 }
-                if let batch=current {
+                if let plugin=current?.plugin {
+                    PluginInstallReview(package:plugin)
+                } else if let batch=current {
                     review(batch)
                 } else {
                     sources
                 }
             }
         }
-        .settingsPage(current == nil ? "导入资料":"确认导入")
+        .settingsPage(current?.plugin != nil ? "确认安装" : (current == nil ? "导入资料":"确认导入"))
+        .alert("替换已安装的插件？",isPresented:$confirmReplace) {
+            Button("取消",role:.cancel) {}
+            Button("替换安装",role:.destructive) {Task {await desk.install(app)}}
+        } message: {
+            Text("同一标识的旧版插件及其设置、私有数据和授权将被清除。新版本需要重新启用。")
+        }
+        .onChange(of:current?.id) {_,_ in confirmReplace=false}
         .toolbar {
-            if current != nil {
+            if current != nil && !desk.loading {
                 ToolbarItem(placement:.topBarTrailing) {
                     Button("重选") { desk.reset();picker=true }
                 }
             }
         }
         .safeAreaInset(edge:.bottom) {
-            if let batch=current {
+            if let batch=current,!desk.loading {
                 HStack(spacing:16) {
                     Button("取消") {desk.reset()}.foregroundStyle(.secondary)
-                    Button {desk.append(app)} label:{
-                        Text("追加导入 \(batch.items.count) 项").font(.headline)
+                    Button {
+                        if batch.plugin == nil { desk.append(app) }
+                        else if replacing { confirmReplace=true }
+                        else { Task {await desk.install(app)} }
+                    } label:{
+                        Text(batch.plugin == nil ? "追加导入 \(batch.items.count) 项" : (replacing ? "替换插件":"安装插件")).font(.headline)
                             .frame(maxWidth:.infinity,minHeight:35)
                     }.buttonStyle(.borderedProminent).tint(Color.cinnabar).buttonBorderShape(.capsule)
                 }.padding(.horizontal,22).padding(.vertical,10).background(.bar)
@@ -690,7 +706,7 @@ private struct ImportPanel: View {
                     Image(systemName:"folder.fill").font(.title2).foregroundStyle(Color.cinnabar)
                     VStack(alignment:.leading,spacing:4) {
                         Text("从「文件」选择").font(.headline)
-                        Text("JSON、TXT 或 ZIP").font(.footnote).foregroundStyle(.secondary)
+                        Text("TPG、ZIP、JSON 或 TXT").font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
@@ -704,7 +720,7 @@ private struct ImportPanel: View {
                 }.buttonBorderShape(.capsule).controlSize(.small).tint(Color.cinnabar)
             }
         } footer:{
-            Text("选好资料后在本页确认导入。单个文件及 ZIP 展开总量上限均为 8 MB。")
+            Text("插件请直接选择 .tpg 或含 manifest.json 的 ZIP，无需解压。插件包上限 32 MB，解压后 64 MB。普通资料上限 8 MB。")
         }
         Section {
             if desk.localFiles.isEmpty {
@@ -717,7 +733,7 @@ private struct ImportPanel: View {
                 ForEach(desk.localFiles,id:\.self) { url in
                     Button {desk.receive(url,app:app)} label:{
                         HStack(spacing:10) {
-                            Image(systemName:url.pathExtension.lowercased()=="zip" ? "doc.zipper":"doc.text")
+                            Image(systemName:url.pathExtension.lowercased()=="tpg" ? "puzzlepiece.extension" : (url.pathExtension.lowercased()=="zip" ? "doc.zipper":"doc.text"))
                                 .foregroundStyle(Color.cinnabar)
                             Text(url.lastPathComponent).lineLimit(2).truncationMode(.middle)
                             Spacer()
@@ -731,6 +747,7 @@ private struct ImportPanel: View {
             Text(desk.folderError.isEmpty ? "也可以把资料复制到「我的 iPhone → 软饭馆·春庭」，回到本页直接点文件名。下拉可刷新。" : desk.folderError)
         }
         Section("支持的资料") {
+            ProfileLabel(title:"Tavo 插件 · TPG / ZIP",symbol:"puzzlepiece.extension",color:.cinnabar)
             ProfileLabel(title:"角色卡 · JSON",symbol:"person.crop.circle",color:.cinnabar)
             ProfileLabel(title:"世界 · TXT / JSON",symbol:"mountain.2",color:herb)
             ProfileLabel(title:"世界书 · JSON",symbol:"book",color:indigoLeaf)

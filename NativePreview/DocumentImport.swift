@@ -12,6 +12,7 @@ enum DocumentImport {
         var markers = 0
         var source = ""
         var ignoredFiles = 0
+        var plugin:PluginPackage? = nil
     }
     private static let limit = 8 * 1024 * 1024
 
@@ -20,18 +21,24 @@ enum DocumentImport {
     static func read(_ url:URL) throws -> [Batch] {
         guard url.isFileURL else { throw ModelProblem("请从「文件」选择本地或 iCloud 资料。") }
         try Task.checkCancellation()
+        let ext=url.pathExtension.lowercased()
+        let maxBytes=["zip","tpg"].contains(ext) ? 32 * 1024 * 1024 : limit
         var coordination:NSError?
         var result:Result<Data,Error>?
         NSFileCoordinator().coordinate(readingItemAt:url,options:.withoutChanges,error:&coordination) { resolved in
-            result=Result { try bytes(resolved) }
+            result=Result { try bytes(resolved,limit:maxBytes) }
         }
         if let error=coordination { throw error }
         guard let result else {throw ModelProblem("未能读取所选文件，请复制到本机的春庭文件夹后重试。")}
         let data=try result.get()
         try Task.checkCancellation()
-        let ext=url.pathExtension.lowercased()
+        if ext=="tpg" {
+            return [Batch(kind:"Tavo 插件",items:[],plugin:try PluginPackage.parse(data))]
+        }
         if ext=="zip" || data.starts(with:[0x50,0x4b,0x03,0x04]) {
-            guard ext != "tpg" else {throw ModelProblem("暂不支持导入 TPG 插件。")}
+            if let plugin=try PluginPackage.detect(data) {
+                return [Batch(kind:"Tavo 插件",items:[],plugin:plugin)]
+            }
             let sources=try ImportZip.files(data)
             var all=[Batch]()
             var ignored=0
@@ -55,10 +62,10 @@ enum DocumentImport {
         }
         return try decode(data,name:url.lastPathComponent)
     }
-    private static func bytes(_ url:URL) throws -> Data {
+    private static func bytes(_ url:URL,limit:Int) throws -> Data {
         let info=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey,.isSymbolicLinkKey])
         guard info.isRegularFile != false,info.isSymbolicLink != true else {throw ModelProblem("请选择资料文件，不能选择文件夹或链接。")}
-        guard (info.fileSize ?? 0)<=limit else {throw ModelProblem("单个文件不能超过 8 MB。")}
+        guard (info.fileSize ?? 0)<=limit else {throw ModelProblem("单个文件不能超过 \(limit/1024/1024) MB。")}
         let handle=try FileHandle(forReadingFrom:url)
         defer {try? handle.close()}
         var data=Data()
@@ -67,7 +74,7 @@ enum DocumentImport {
             guard let piece=try handle.read(upToCount:min(64*1024,limit+1-data.count)),!piece.isEmpty else {break}
             data.append(piece)
         }
-        guard !data.isEmpty && data.count<=limit else {throw ModelProblem("文件为空或超过 8 MB。")}
+        guard !data.isEmpty && data.count<=limit else {throw ModelProblem("文件为空或超过 \(limit/1024/1024) MB。")}
         return data
     }
     static func fromText(_ text:String) throws -> [Batch] {
@@ -88,7 +95,7 @@ enum DocumentImport {
         }
         let prefix=String(decoding:bytes.prefix(64),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
         guard ext=="json" || prefix.hasPrefix("{") || prefix.hasPrefix("[") else {
-            throw ModelProblem("支持 JSON、TXT 及包含这两类文件的普通 ZIP。暂不支持 PNG 角色卡或 TPG 插件。")
+            throw ModelProblem("支持 TPG 插件、JSON、TXT 或 ZIP。请使用完整的插件压缩包。")
         }
         do { return try parse(bytes,name:title) }
         catch let message as ModelProblem {throw message}
