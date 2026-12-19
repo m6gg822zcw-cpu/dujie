@@ -16,6 +16,8 @@ struct PluginLaunch: Identifiable {
 #if PREVIEW_CAPTURE
 @MainActor enum PluginProbe {
     static weak var web: WKWebView?
+    static var ready=false
+    static var failure=""
 }
 #endif
 
@@ -198,10 +200,7 @@ private enum FrameEvent {
             web.scrollView.backgroundColor = .clear
             web.scrollView.bounces=false
         }
-        host.timeout=Task { @MainActor [weak host] in
-            try? await Task.sleep(nanoseconds:15_000_000_000)
-            if !Task.isCancelled,let host,!host.ready {host.fail("插件启动超时")}
-        }
+        host.watch("插件页面加载", seconds:launch.worker ? 15:60)
         web.load(URLRequest(url:host.scheme.page))
         return web
     }
@@ -228,8 +227,22 @@ private enum FrameEvent {
         var failed=false
         var rpc:PluginRPC?
         var timeout:Task<Void,Never>?
+        // A cold WebKit process can take longer than running the plugin itself.
+        // Each stage gets a bounded deadline. Dismissing the view cancels both.
+        func watch(_ stage:String,seconds:UInt64) {
+            timeout?.cancel()
+            timeout=Task { @MainActor [weak self] in
+                do {try await Task.sleep(nanoseconds:seconds*1_000_000_000)}
+                catch {return}
+                guard !Task.isCancelled,let self,!self.ready else {return}
+                self.fail(stage+"超时，请重新加载。")
+            }
+        }
         func fail(_ text:String) {
             guard !closed,!failed else {return}
+            #if PREVIEW_CAPTURE
+            if !launch.worker && launch.fragmentID==nil {PluginProbe.failure=text}
+            #endif
             failed=true
             timeout?.cancel()
             rpc?.stop()
@@ -342,12 +355,16 @@ private enum FrameEvent {
         }
         func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
             guard valid else {return}
+            watch("插件入口执行",seconds:launch.worker ? 15:45)
             webView.callAsyncJavaScript("await window.__springRun();return true;",arguments:[:],in:nil,in:.page) { [weak self] result in
                 guard let self,self.valid else {return}
                 switch result {
                 case .success:
                     self.timeout?.cancel()
                     self.ready=true
+                    #if PREVIEW_CAPTURE
+                    if PluginProbe.web === webView {PluginProbe.ready=true}
+                    #endif
                     self.report(.ready)
                 case .failure(let error):self.fail(error.localizedDescription)
                 }

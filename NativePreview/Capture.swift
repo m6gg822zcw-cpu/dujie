@@ -184,9 +184,14 @@ private enum NativeDemoCapture {
         var pending = false
         var status = "插件窗口未就绪"
         // Keep a bounded wait even if WebKit never invokes the completion.
-        for _ in 0..<120 {
+        let deadline=ProcessInfo.processInfo.systemUptime+125
+        while ProcessInfo.processInfo.systemUptime<deadline {
+            if !PluginProbe.failure.isEmpty {throw ModelProblem("插件启动失败 · "+PluginProbe.failure)}
             if status == "OK" { return }
-            if !pending, let web = PluginProbe.web, web.window != nil, !web.isLoading {
+            if let web=PluginProbe.web,!PluginProbe.ready {
+                status=web.window==nil ? "窗口未挂载":(web.isLoading ? "页面仍在加载":"入口动作尚未完成")
+            }
+            if !pending,PluginProbe.ready,let web=PluginProbe.web,web.window != nil,!web.isLoading {
                 pending = true
                 web.evaluateJavaScript(probe) { value, error in
                     status = (value as? String) ?? error?.localizedDescription ?? "面板检查未返回结果"
@@ -256,9 +261,16 @@ private enum NativeDemoCapture {
         let launch = PluginLaunch(package: p, action: p.actions.first, key: nil)
         let host = UIHostingController(rootView: PluginWindow(launch: launch).environmentObject(app))
         host.modalPresentationStyle = .fullScreen
+        PluginProbe.web=nil
+        PluginProbe.failure=""
+        PluginProbe.ready=false
         presenter.present(host, animated: false)
         defer { host.dismiss(animated: false) }
-        try await waitForPanel()
+        do {try await waitForPanel()}
+        catch {
+            try? await save("pluginfailure", in:destination, settle:500)
+            throw error
+        }
         try await save("pluginwindow", in: destination, settle: 2500)
     }
 
