@@ -28,7 +28,7 @@ if [[ "${1:-}" == "resources" ]];then exit 0;fi
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 xcrun --sdk iphoneos swiftc -target arm64-apple-ios17.0 -sdk "$SDK" -parse-as-library \
  -swift-version 5 -module-name Chunting -O -whole-module-optimization \
- -framework Foundation -framework SwiftUI -framework UIKit -framework UniformTypeIdentifiers -framework Compression \
+ -framework Foundation -framework SwiftUI -framework UIKit -framework UniformTypeIdentifiers -lcompression \
  -Xlinker -no_adhoc_codesign -Xlinker -rpath -Xlinker @executable_path/Frameworks \
  NativePreview/*.swift -o "$APP/Chunting"
 xcrun otool -L "$APP/Chunting" > build/frameworks.txt

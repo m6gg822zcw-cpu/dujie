@@ -58,7 +58,7 @@ def build():
         "-sdk", sdk, "-target", arch + "-apple-ios17.0-simulator",
         "-parse-as-library", "-swift-version", "5", "-D", "PREVIEW_CAPTURE",
         "-module-name", "Chunting", "-Onone", "-j", "3",
-        "-framework", "Compression", "-framework", "UIKit", "-framework", "SwiftUI", "-framework", "Foundation",
+        "-lcompression", "-framework", "UIKit", "-framework", "SwiftUI", "-framework", "Foundation",
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
         *sorted(SOURCE.glob("*.swift")), "-o", APP / "Chunting", timeout=350)
     run("codesign", "--force", "--sign", "-", APP)
