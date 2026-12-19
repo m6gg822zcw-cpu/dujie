@@ -2,13 +2,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-// Ephemeral sample settings. This preview never accesses a keychain or makes requests.
-private struct SampleConnection {
-    var label: String
-    var model: String
-    var format: String
-}
-
 private struct LocalExtension {
     var detail: String
     var symbol: String
@@ -19,19 +12,11 @@ private struct LocalExtension {
 
 private final class ProfileSession: ObservableObject {
     static let shared = ProfileSession()
-    @Published var links: [SampleConnection] = [
-        .init(label: "主模型", model: "DeepSeek Chat", format: "OpenAI"),
-        .init(label: "副模型", model: "Gemini Flash", format: "Gemini"),
-        .init(label: "备用模型", model: "Claude Sonnet", format: "Claude")
-    ]
-    @Published var roleLinks = [Int: Int]()
-    @Published var narratorLink = 0
     @Published var extensions: [LocalExtension] = [
         .init(detail: "为当前回复绘制插画", symbol: "paintbrush.pointed.fill", rights: ["读取所选消息", "访问绘图服务", "写入图库"], grants: [1,0,0]),
         .init(detail: "在对话中记录旅途见闻", symbol: "book.closed.fill", rights: ["读取对话", "写入笔记"], grants: [1,1]),
         .init(detail: "整理旧对话，提取关键记忆", symbol: "brain.head.profile", rights: ["读取对话", "更新世界书"], grants: [0,0])
     ]
-    @Published var temperature: Double = 0.8
     @Published var loadedSamples: Set<String> = []
 }
 
@@ -66,6 +51,7 @@ private extension View {
 }
 
 struct ProfileView: View {
+    @ObservedObject private var hub = ModelHub.shared
     @EnvironmentObject var app: Studio
     private func row(_ route: Route, _ title: String, _ sf: String, _ color: Color, _ value: String = "") -> some View {
         Button {
@@ -122,7 +108,7 @@ struct ProfileView: View {
                 row(.imports, "导入资料", "square.and.arrow.down", indigoLeaf)
             }
             Section {
-                row(.connections, "模型与接口", "network", indigoLeaf, app.multi ? "分角色" : "共用模型")
+                row(.connections, "模型与接口", "network", indigoLeaf, hub.enabled ? (app.multi ? "分角色" : "共用模型") : "离线剧情")
                 row(.plugins, "插件与权限", "puzzlepiece.extension", herb, "\(app.plugins.filter { $0 }.count) 个已启用")
                 row(.appearance, "外观与阅读", "textformat.size", persimmon)
             }
@@ -183,7 +169,7 @@ private struct IdentityEditor: View {
                 TextField("写下你的来历、性格和秘密", text: $persona, axis: .vertical)
                     .lineLimit(5...13).lineSpacing(5)
             } header: { Text("用户设定") }
-              footer: { Text("这份设定会保留在本次预览中。") }
+              footer: { Text("保存后会在本机保留。在线聊天会将这份身份设定发送给所选接口。") }
         }
         .settingsPage("我的身份")
         .onAppear {
@@ -212,114 +198,196 @@ private struct SelectionIndex: Identifiable { let id: Int }
 
 private struct ConnectionsPanel: View {
     @EnvironmentObject var app: Studio
-    @ObservedObject private var data = ProfileSession.shared
-    @State private var selected: SelectionIndex?
+    @ObservedObject private var hub = ModelHub.shared
+    @State private var editing: ModelLink?
     @State private var preview = false
-    private func selector(_ name: String, _ binding: Binding<Int>) -> some View {
-        Picker(name, selection: binding) {
-            ForEach(data.links.indices, id: \.self) { n in
-                Text(data.links[n].label).tag(n)
-            }
+    private var links: [ModelLink] { hub.settings.links }
+    private func selector(_ name: String, actor: Int? = nil) -> some View {
+        let binding = Binding<UUID?>(
+            get: {
+                if let actor { return hub.settings.roles[actor] }
+                return hub.settings.primary
+            }, set: { newValue in
+                if let actor { hub.settings.roles[actor] = newValue }
+                else { hub.settings.primary = newValue }
+            })
+        return Picker(name, selection: binding) {
+            if actor != nil { Text("跟随默认").tag(nil as UUID?) }
+            ForEach(links) { link in Text(link.label).tag(Optional(link.id)) }
         }
     }
-    private func channel(_ i: Int) -> some View {
-        let channelID = Binding<Int>(get: { data.roleLinks[i] ?? i % data.links.count }, set: { data.roleLinks[i] = $0 })
-        return HStack(spacing: 10) {
-            Portrait(index: i, size: 34)
-            selector(app.cast[i].name, channelID)
-        }
-    }
-    private func modelRow(_ i: Int) -> some View {
-        let item = data.links[i]
-        return Button {
-            selected = SelectionIndex(id: i)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "cpu").foregroundStyle(indigoLeaf)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.label)
-                    Text(item.model).font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
-            }.padding(.vertical, 3).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
+
     var body: some View {
         Form {
             Section {
-                Picker("分配方式", selection: $app.multi) {
-                    Text("共用模型").tag(false)
-                    Text("分角色").tag(true)
-                }.pickerStyle(.segmented)
-                if app.multi {
-                    ForEach(app.cast.indices, id: \.self) { i in channel(i) }
-                    selector("旁白", $data.narratorLink)
-                } else {
-                    selector("所有角色", $data.narratorLink)
+                Toggle("使用在线模型", isOn: $hub.settings.enabled).disabled(links.isEmpty)
+                if !links.isEmpty {
+                    Picker("分配方式", selection: $app.multi) {
+                        Text("共用模型").tag(false)
+                        Text("分角色").tag(true)
+                    }.pickerStyle(.segmented)
+                    selector(app.multi ? "默认接口" : "所有角色")
+                    if app.multi {
+                        ForEach(app.cast.indices, id: \.self) { n in
+                            HStack(spacing: 10) {
+                                Portrait(index: n, size: 34)
+                                selector(app.cast[n].name, actor: n)
+                            }
+                        }
+                    }
                 }
             } footer: {
-                Text(app.multi ? "每位角色可以使用不同的接口。" : "同一个接口负责所有角色的对白和旁白。")
+                Text(hub.enabled ? "发送时会将角色、世界、身份设定和会话上下文交给所选接口。请使用可信服务。" : "当前使用离线剧情。添加接口并开启在线模型后，新的回复将由所选模型生成。")
             }
             Section {
-                ForEach(data.links.indices, id: \.self) { i in modelRow(i) }
+                ForEach(links) { item in
+                    Button { editing = item } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "cpu").foregroundStyle(indigoLeaf)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(item.label)
+                                Text(item.model).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            if item.keyed { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary) }
+                            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                        }.padding(.vertical, 3).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
                 Button {
-                    let n = data.links.count + 1
-                    data.links.append(SampleConnection(label: "接口 \(n)", model: "DeepSeek Chat", format: "OpenAI"))
-                    selected = SelectionIndex(id: n - 1)
-                } label: { Label("添加演示接口", systemImage: "plus") }
-            } header: { Text("接口") } footer: { Text("仅演示模型分配，不读取密钥或调用网络。") }
+                    editing = ModelLink(label: links.isEmpty ? "主模型" : "接口 \(links.count + 1)")
+                } label: { Label("添加接口", systemImage: "plus") }
+            } header: { Text("模型接口") } footer: { Text("支持 OpenAI 兼容的 Chat Completions 接口。密钥保存在本机钥匙串中。") }
             Section {
                 Toggle("流式输出", isOn: $app.streaming)
-                LabeledContent("温度", value: String(format: "%.1f", data.temperature))
-                Slider(value: $data.temperature, in: 0...2, step: 0.1)
-                Button("查看请求预览") { preview = true }
-            }
-        }.settingsPage("模型与接口")
-        .sheet(item: $selected) { selection in
-            NavigationStack { LinkEditor(link: $data.links[selection.id]) }
-                .presentationDetents([.medium,.large])
+                if !links.isEmpty { Button("查看请求示例") { preview = true } }
+            } footer: { Text("温度与生成长度等参数在「典藏 → 设定 → 预设」中调整。") }
+        }
+        .settingsPage("模型与接口")
+        .onChange(of: app.multi) { _, value in hub.multi = value }
+        .sheet(item: $editing) { link in
+            NavigationStack { LinkEditor(draft: link) }.tint(Color.cinnabar)
         }
         .sheet(isPresented: $preview) {
-            NavigationStack { RequestPreview() }
-                .presentationDetents([.medium,.large])
+            NavigationStack { RequestPreview() }.presentationDetents([.medium, .large])
         }
     }
 }
 
 private struct LinkEditor: View {
-    @Binding var link: SampleConnection
-    @Environment(\.dismiss) var dismiss
-    private let ids = ["DeepSeek Chat","Gemini Flash","Claude Sonnet","GPT-4o"]
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var hub = ModelHub.shared
+    @State private var draft: ModelLink
+    init(draft: ModelLink) { _draft = State(initialValue: draft) }
+    @State private var secret = ""
+    @State private var forget = false
+    @State private var loading = false
+    @State private var models = [String]()
+    @State private var error = ""
+    @State private var confirming = false
+    @State private var job: Task<Void, Never>?
+    private var exists: Bool { hub.settings.links.contains { $0.id == draft.id } }
+
+    private func loadModels() {
+        error = ""
+        models = []
+        do {
+            let key = try hub.secret(draft, typed: secret, forget: forget)
+            let request = try draft.baseRequest(models: true, secret: key)
+            loading = true
+            job = Task { @MainActor in
+                defer { loading = false }
+                do {
+                    let ids = try await RoleTransport.models(request)
+                    try Task.checkCancellation()
+                    models = ids
+                    if draft.model.isEmpty { draft.model = ids[0] }
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private var credentials: some View {
+        Section {
+            TextField("接口名称", text: $draft.label)
+            TextField("https://example.com/v1", text: $draft.address, axis: .vertical)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                .onChange(of: draft.address) { _,_ in models = [] }
+            SecureField(draft.keyed && !forget ? "已保存密钥，留空沿用" : "API 密钥（可选）", text: $secret)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .onChange(of: secret) { _,_ in models = [] }
+            if draft.keyed && secret.isEmpty {
+                Toggle("移除原密钥", isOn: $forget)
+            }
+        } header: { Text("连接") }
+        footer: { Text("填写 HTTPS 基础地址或完整的 /chat/completions 地址。只填域名时自动添加 /v1。") }
+        .disabled(loading)
+    }
+
     var body: some View {
         Form {
-            TextField("接口名称", text: $link.label)
-            Picker("请求格式", selection: $link.format) {
-                ForEach(["OpenAI","Gemini","Claude"], id: \.self) { Text($0).tag($0) }
+            credentials
+            Section {
+                TextField("手动输入模型 ID", text: $draft.model)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button { loadModels() } label: {
+                    HStack {
+                        Label("获取模型列表", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer()
+                        if loading { ProgressView() }
+                    }
+                }.disabled(loading || draft.address.isEmpty)
+                if !models.isEmpty {
+                    Picker("选择模型", selection: $draft.model) {
+                        if !models.contains(draft.model) { Text(draft.model).tag(draft.model) }
+                        ForEach(models, id: \.self) { id in Text(id).tag(id) }
+                    }.pickerStyle(.navigationLink)
+                }
+            } header: { Text("模型") } footer: {
+                Text("点按「获取模型列表」会向上方地址发送带密钥的 /models 请求。")
             }
-            Picker("模型", selection: $link.model) {
-                ForEach(ids, id: \.self) { Text($0).tag($0) }
+            if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(Color.cinnabar) }
+            if exists {
+                Section {
+                    Button("删除接口", role: .destructive) { confirming = true }
+                        .disabled(loading)
+                }
             }
-        }.settingsPage("编辑演示接口")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .settingsPage(exists ? "编辑接口" : "添加接口")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    do { try hub.save(draft, typed: secret, forget: forget); dismiss() }
+                    catch { self.error = error.localizedDescription }
+                }.disabled(loading)
+            }
+        }
+        .onDisappear { job?.cancel() }
+        .confirmationDialog("删除接口及本机密钥？正在使用此接口时将切回离线剧情。", isPresented: $confirming, titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                do { try hub.remove(draft); dismiss() }
+                catch { self.error = error.localizedDescription }
+            }
+        }
     }
 }
 
 private struct RequestPreview: View {
     @EnvironmentObject var app: Studio
     @Environment(\.dismiss) var dismiss
-    @ObservedObject private var data = ProfileSession.shared
+    @ObservedObject private var hub = ModelHub.shared
     @State private var actor = 0
     private var request: String {
         guard app.cast.indices.contains(actor) else { return "" }
-        let n = app.multi ? (data.roleLinks[actor] ?? actor % data.links.count) : data.narratorLink
-        let p = data.links[n]
-        let payload: [String: Any] = [
-            "model": p.model, "stream": app.streaming, "temperature": data.temperature,
-            "messages": [["role":"system","content":"你是\(app.cast[actor].name)，预设为\(app.currentPreset)。"],["role":"user","content":"什么动静？"]]
-        ]
-        guard let bytes = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return "" }
-        return String(decoding: bytes, as: UTF8.self)
+        let messages = [["role":"system","content":"你是\(app.cast[actor].name)，预设为\(app.currentPreset)。"],["role":"user","content":"什么动静？"]]
+        do {
+            let bytes = try hub.body(actor: actor, messages: messages, streaming: app.streaming, pretty: true)
+            return String(decoding: bytes, as: UTF8.self)
+        } catch { return error.localizedDescription }
     }
     var body: some View {
         Form {
@@ -328,8 +396,8 @@ private struct RequestPreview: View {
             }
             Section {
                 Text(request).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
-            } footer: { Text("演示消息使用统一格式，未向接口发送请求。") }
-        }.settingsPage("请求预览")
+            } footer: { Text("按当前设置生成示例消息，不会向接口发送请求。") }
+        }.settingsPage("请求示例")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
     }
 }
@@ -479,7 +547,7 @@ private struct ArchivePanel: View {
         let n = app.saves[i]
         let w = app.worlds[n]
         return Button {
-            app.talk(world: n, person: w.members.first ?? 0)
+            ChatArchive.shared.resume(n, app: app)
         } label: {
             HStack(spacing: 14) {
                 art(w.art).resizable().scaledToFill().frame(width: 96, height: 78)
@@ -511,7 +579,7 @@ private struct ArchivePanel: View {
                     ContentUnavailableView("暂无存档", systemImage: "bookmark", description: Text("在会话中点开更多菜单，保存旅途。"))
                 }
             }
-            .confirmationDialog("移除此份演示存档？", isPresented: $confirm, titleVisibility: .visible) {
+            .confirmationDialog("移除此份存档？", isPresented: $confirm, titleVisibility: .visible) {
                 Button("移除", role: .destructive) {
                     if app.saves.indices.contains(removeIndex) { app.saves.remove(at: removeIndex) }
                 }
@@ -520,6 +588,7 @@ private struct ArchivePanel: View {
 }
 
 private struct AboutPanel: View {
+    @ObservedObject private var hub = ModelHub.shared
     var body: some View {
         List {
             Section {
@@ -529,14 +598,14 @@ private struct AboutPanel: View {
                         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                         .shadow(color: Color.cinnabar.opacity(0.12), radius: 12, y: 5)
                     Text("软饭馆").font(.system(size: 28, weight: .bold, design: .serif))
-                    Text("春庭 · 原生交互预览").font(.subheadline).foregroundStyle(.secondary)
+                    Text("春庭 · 原生体验版").font(.subheadline).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 16)
             }.listRowBackground(Color.clear)
             Section {
                 LabeledContent("界面", value: "SwiftUI")
-                LabeledContent("体验模式", value: "本地试演")
+                LabeledContent("当前模式", value: hub.enabled ? "在线模型" : "离线剧情")
             } footer: {
-                Text("本次预览使用独立的演示数据，不会修改正式版的角色、会话或存档。退出后演示进度可能重置。")
+                Text("春庭使用独立的本地数据，不会修改旧版的角色、会话或存档。可在「模型与接口」配置在线模型。")
             }
         }.settingsPage("关于软饭馆")
     }

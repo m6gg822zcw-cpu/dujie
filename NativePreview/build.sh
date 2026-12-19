@@ -14,7 +14,7 @@ for key in ['spring','title']+['cast'+str(i) for i in range(4)]+['scene'+str(i) 
 icons=[f.name for f in sorted(p.glob('Icon*.png'))]
 doc=dict(CFBundleIdentifier='app.dujie.chunting.preview',CFBundleDisplayName='软饭馆·春庭',
     CFBundleName='春庭',CFBundleDevelopmentRegion='zh_CN',CFBundleLocalizations=['zh-Hans'],
-    CFBundleVersion='1',CFBundleShortVersionString='2.0.0',CFBundleExecutable='Chunting',
+    CFBundleVersion='2',CFBundleShortVersionString='2.0.0',CFBundleExecutable='Chunting',
     CFBundleInfoDictionaryVersion='6.0',CFBundlePackageType='APPL',CFBundleSupportedPlatforms=['iPhoneOS'],
     MinimumOSVersion='17.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
     UIRequiredDeviceCapabilities=['arm64'],UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait'],
@@ -32,6 +32,6 @@ xcrun otool -L "$APP/Chunting" > build/frameworks.txt
 if grep -q 'WebKit.framework' build/frameworks.txt;then exit 1;fi
 if xcrun otool -l "$APP/Chunting" |grep -q LC_CODE_SIGNATURE;then exit 2;fi
 cd build/Native
-zip -q -r -X RuanFanGuan-Chunting-Preview-unsigned.ipa Payload
-unzip -tq RuanFanGuan-Chunting-Preview-unsigned.ipa
-shasum -a 256 RuanFanGuan-Chunting-Preview-unsigned.ipa
+zip -q -r -X RuanFanGuan-Chunting-2.0.0-b2-unsigned.ipa Payload
+unzip -tq RuanFanGuan-Chunting-2.0.0-b2-unsigned.ipa
+shasum -a 256 RuanFanGuan-Chunting-2.0.0-b2-unsigned.ipa

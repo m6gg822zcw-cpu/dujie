@@ -74,7 +74,7 @@ private struct CoverPage: View {
                     Text("第 \(world.scene) 幕")
                 }.font(.system(size:14,weight:.medium,design:.serif)).foregroundStyle(tint.opacity(0.83)).padding(.leading,5).padding(.top,2)
                 Button {
-                    app.talk(world:index,person:world.members.first ?? 0)
+                    ChatArchive.shared.resume(index,app:app,checkpoint:false)
                 } label:{
                     HStack(spacing:13) {
                         Text(index == 0 || app.saves.contains(index) ? "继续穿越" : "开始穿越").font(.system(size:16,weight:.semibold)).tracking(0.5)
@@ -215,7 +215,7 @@ struct SpringHome: View {
             HomeHeading(title:"旅途存档",link:"管理"){app.open(.saves)}
             if let id = app.saves.first,app.worlds.indices.contains(id) {
                 let x = app.worlds[id]
-                Button{app.talk(world:id,person:x.members.first ?? 0)} label:{
+                Button{ChatArchive.shared.resume(id,app:app)} label:{
                     HStack(spacing:14){
                         art(x.art).resizable().scaledToFill().frame(width:60,height:56).clipShape(RoundedRectangle(cornerRadius:13))
                         VStack(alignment:.leading,spacing:5){

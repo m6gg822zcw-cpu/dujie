@@ -5,7 +5,7 @@ private let chatInk = Color(red:0.025,green:0.072,blue:0.127)
 private let chatAmber = Color(red:1,green:0.86,blue:0.66)
 private let sealColor = Color(red:0.68,green:0.205,blue:0.16)
 
-private struct DialoguePiece: Identifiable, Codable {
+struct DialoguePiece: Identifiable, Codable {
     let id: UUID
     let speaker: Int
     let text: String
@@ -16,7 +16,7 @@ private struct DialoguePiece: Identifiable, Codable {
     }
 }
 
-// Presentation-only classifier for the offline preview. No editing of the draft.
+// Display-only classifier. No editing of the draft.
 private func chatInputPieces(_ input:String) -> [DialoguePiece] {
     var parts:[DialoguePiece] = []
     let pattern = "“[^”]+”|「[^」]+」|『[^』]+』|\"[^\"]+\"|（[^）]+）|\\([^\\)]+\\)|\\*[^*]+\\*"
@@ -55,41 +55,6 @@ private func chatInputPieces(_ input:String) -> [DialoguePiece] {
     return parts
 }
 
-private struct ChatKey: Hashable, Identifiable {
-    let world:Int
-    let person:Int
-    var id:String { "\(world).\(person)" }
-}
-
-private struct ThreadTape {
-    var pieces:[DialoguePiece]
-    var updated:Date?
-    var takes:Int = 0
-}
-
-private final class ChatArchive: ObservableObject {
-    static let shared = ChatArchive()
-    var notes:[ChatKey:String] = [:]
-    @Published var threads:[ChatKey:ThreadTape] = [:]
-    @Published var bookmarks:[ChatKey:ThreadTape] = [:]
-    @Published var pinned:Set<ChatKey> = [ChatKey(world:0,person:0)]
-    @Published var removed:Set<ChatKey> = []
-    func favorite(_ key:ChatKey) {
-        if pinned.contains(key) { pinned.remove(key) }
-        else { pinned.insert(key) }
-    }
-    func erase(_ key:ChatKey) {
-        removed.insert(key)
-        pinned.remove(key)
-        bookmarks.removeValue(forKey:key)
-        threads.removeValue(forKey:key)
-    }
-    func replace(_ key:ChatKey,with tape:ThreadTape) {
-        removed.remove(key)
-        threads[key] = tape
-    }
-}
-
 private let openingLines = [
     "上船之前，先听一听水里的动静。",
     "城门要关了。那封信，还在你身上吗？",
@@ -102,7 +67,7 @@ private let openingActions = [
     "长阶尽头，星光从半扇门里漏出来。",
     "竹帘轻响，窗外的雨渐渐收住。"
 ]
-private let openingHints = [
+let openingHints = [
     "潮刚起，这会儿上船正好。",
     "信纸拿近些，对着灯看。",
     "你看，灯芯里藏着一个名字。",
@@ -114,13 +79,13 @@ private let quickReplies = [
     ["我抬起那盏灯","那是谁的名字？","我伸手触碰灯芯"],
     ["我放下茶杯","谁留下的剑？","我走到窗前"]
 ]
-private let storyLines = [
+let storyLines = [
     ["别急着答。河底也有一个人，在等你开口。","借我一只手。踩稳了，船就要离岸了。","等雾散了，我带你去见那个和你同名的人。"],
     ["这道印记，你在家中见过，对不对？","别往后看。城楼上的人已经注意到我们了。","从那道门进去，今夜就能见到写信的人。"],
     ["每一颗星，都是一个还没有醒来的梦。","你把它放在耳边听一听。它记得你的声音。","趁这盏灯还亮着，我们一起去把那颗星找回来。"],
     ["先喝口热的。我给你讲讲那一场雨。","他走之前只说了五个字。故人会回来。","门外有马蹄声。你等的人到了。"]
 ]
-private let sceneBeats = [
+let sceneBeats = [
     ["竹篙轻点水面，一圈涟漪漫过月影。","岸边的灯火渐远，船底传来三声轻响。"],
     ["一盏宫灯从红墙下掠过。","远处钟声响起，石板上传来一阵脚步声。"],
     ["星辉落进掌心，微微发烫。","天边有一颗星，忽然亮了。"],
@@ -135,27 +100,7 @@ struct ConversationsView: View {
     @State private var deletion:ChatKey?
     @State private var create = false
 
-    private var keys:[ChatKey] {
-        var list = Set(archive.threads.keys)
-        for i in app.worlds.indices.prefix(4) {
-            let first = app.worlds[i].members.first ?? i
-            list.insert(ChatKey(world:i,person:first))
-        }
-        let filtered = list.filter { k in
-            guard app.worlds.indices.contains(k.world), app.cast.indices.contains(k.person), !archive.removed.contains(k) else { return false }
-            let s = app.worlds[k.world].name + app.cast[k.person].name + preview(k)
-            return search.isEmpty || s.localizedCaseInsensitiveContains(search)
-        }
-        return filtered.sorted {
-            let a = archive.threads[$0]?.updated ?? .distantPast
-            let b = archive.threads[$1]?.updated ?? .distantPast
-            return a == b ? $0.world < $1.world : a > b
-        }
-    }
-    private func preview(_ k:ChatKey) -> String {
-        if let last=archive.threads[k]?.pieces.last { return last.speaker == -3 ? "［场景图］" : last.text }
-        return openingHints[k.world % 4]
-    }
+    private var keys:[ChatKey] { archive.list(app,query:search) }
     private func date(_ k:ChatKey) -> String {
         if let date = archive.threads[k]?.updated { return date.formatted(date:.omitted,time:.shortened) }
         return ["刚刚","昨天","周三","周一"][k.world % 4]
@@ -200,7 +145,7 @@ struct ConversationsView: View {
         .alert("移除这段会话？", isPresented:Binding(get:{deletion != nil},set:{if !$0 { deletion=nil }}),presenting:deletion) { k in
             Button("移除",role:.destructive) { archive.erase(k) }
             Button("取消",role:.cancel){}
-        } message: { _ in Text("这段试聊记录会清空，人物和世界仍会保留。") }
+        } message: { _ in Text("会话、草稿、随行笺和该会话的存档将被清除。角色和世界仍会保留。") }
     }
 
     private func row(_ k:ChatKey) -> some View {
@@ -213,10 +158,11 @@ struct ConversationsView: View {
                         Text(app.cast[k.person].name).font(.headline).foregroundStyle(.primary)
                         Text(app.worlds[k.world].name).font(.caption).foregroundStyle(.secondary)
                         Spacer(minLength:2)
+                        if archive.unread.contains(k) { Circle().fill(Color.cinnabar).frame(width:8,height:8) }
                         Text(date(k)).font(.caption).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
-                    Text(preview(k)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(archive.preview(k)).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .padding(.vertical,7).contentShape(Rectangle())
@@ -232,30 +178,12 @@ struct ConversationsView: View {
     }
 
     private var chooseRoom:some View {
-        NavigationStack {
-            List {
-                ForEach(app.worlds.indices,id:\.self) { i in
-                    Section(app.worlds[i].name) {
-                        ForEach(app.cast.indices,id:\.self) { j in
-                            Button {
-                                create=false
-                                DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { app.talk(world:i,person:j) }
-                            } label: {
-                                HStack(spacing:12) {
-                                    Portrait(index:j,size:43)
-                                    Text(app.cast[j].name).foregroundStyle(Color.ink)
-                                    Spacer()
-                                    Text(app.cast[j].title).foregroundStyle(.secondary).font(.caption)
-                                }
-                            }
-                        }
-                    }
-                }
+        ChatPicker { item in
+            create=false
+            if let item {
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.4) { app.talk(world:item.world,person:item.person) }
             }
-            .scrollContentBackground(.hidden).background(Color.paper)
-            .navigationTitle("新建会话").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { create=false } } }
-        }.presentationDetents([.medium,.large])
+        }
     }
 }
 
@@ -264,32 +192,33 @@ private enum ChatSheet:String,Identifiable {
     var id:String {rawValue}
 }
 
-struct ChatView:View {
+struct RoomView:View {
     let room:StoryRoom
-    init(room:StoryRoom) { self.room=room }
+    @ObservedObject var live:ChatLive
+    let onSidebar:()->Void
+    init(room:StoryRoom,live:ChatLive,onSidebar:@escaping ()->Void) {
+        self.room=room
+        self.live=live
+        self.onSidebar=onSidebar
+    }
     @EnvironmentObject var app:Studio
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var archive = ChatArchive.shared
     @State private var draft = ""
     @FocusState private var typing:Bool
-    @State private var speaker = -1
     @State private var panel:ChatSheet?
-    @State private var writing:Task<Void,Never>?
     @State private var toast = ""
-    @State private var partial = ""
     @State private var artIndex = 0
     @State private var dim = 0.38
     @State private var showClues = false
     @State private var openClues = false
-    @State private var alternate = 0
-    @State private var redo:ThreadTape?
     @State private var note = ""
 
     private var key:ChatKey { ChatKey(world:room.world,person:room.person) }
     private var index:Int { room.world % 4 }
-    private var active:Int { app.cast.indices.contains(speaker) ? speaker:room.person }
+    private var active:Int { app.cast.indices.contains(archive.speaker(key)) ? archive.speaker(key):room.person }
     private var tape:ThreadTape { archive.threads[key] ?? ThreadTape(pieces:[]) }
-    private var running:Bool { writing != nil }
+    private var running:Bool { live.running }
 
     var body:some View {
         Group {
@@ -319,7 +248,8 @@ struct ChatView:View {
         .foregroundStyle(Color.white)
         .environment(\.colorScheme,.dark)
         .onAppear { prepare() }
-        .onDisappear { cancel() }
+        .onChange(of:draft) { _,v in archive.draft(key,v) }
+        .onChange(of:archive.storageFailure) { _,failed in if failed {toast="无法保存到本机，请检查可用空间"} }
         .sheet(item:$panel) { p in panelContent(p) }
         .overlay(alignment:.top) {
             if !toast.isEmpty {
@@ -340,10 +270,20 @@ struct ChatView:View {
     private var header:some View {
         let world = app.worlds[room.world]
         return HStack(spacing:8) {
-            Button { dismiss() } label: { topIcon("chevron.left") }.accessibilityLabel("返回")
+            HStack(spacing:0) {
+                Button { dismiss() } label: {
+                    Image(systemName:"chevron.left").frame(width:37,height:43).contentShape(Rectangle())
+                }.accessibilityLabel("返回")
+                Divider().overlay(.white.opacity(0.25)).frame(height:16)
+                Button {typing=false;onSidebar()} label:{
+                    Image(systemName:"sidebar.left").frame(width:43,height:43).contentShape(Rectangle())
+                }.accessibilityLabel("切换会话").accessibilityHint("也可以从屏幕左边缘向右滑动")
+            }
+            .font(.system(size:17,weight:.medium)).background(.thinMaterial,in:Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.16),lineWidth:0.6))
             VStack(alignment:.leading,spacing:3) {
                 Text(world.name).font(.system(size:21,weight:.bold,design:.serif)).tracking(1)
-                Text("\(world.place) · 第 \(max(1,world.scene+tape.takes)) 幕")
+                Text("\(app.cast[active].name) · 第 \(max(1,world.scene+tape.takes)) 幕")
                     .font(.caption).foregroundStyle(chatAmber)
             }
             .lineLimit(1).minimumScaleFactor(0.78)
@@ -354,7 +294,7 @@ struct ChatView:View {
                 if let checkpoint = archive.bookmarks[key] {
                     Button {
                         archive.replace(key,with:checkpoint)
-                        redo=nil; toast="已返回存档"
+                        live.retry=nil; toast="已返回存档"
                     } label: { Label("返回上次存档",systemImage:"clock.arrow.circlepath") }.disabled(running)
                 }
                 Button { panel = .style } label: { Label("阅读设置",systemImage:"textformat.size") }
@@ -364,7 +304,7 @@ struct ChatView:View {
                 if app.plugins.indices.contains(1),app.plugins[1] {
                     Button { panel = .note } label: { Label("青丘随行笺",systemImage:"note.text") }
                 }
-                if redo != nil {
+                if live.retry != nil {
                     Button { retry() } label: { Label("重新生成",systemImage:"arrow.clockwise") }.disabled(running)
                 }
             } label: { topIcon("ellipsis") }.accessibilityLabel("更多会话操作")
@@ -395,7 +335,17 @@ struct ChatView:View {
                             }
                         }
                         if running {
-                            message(DialoguePiece(active,partial.isEmpty ? "…":partial))
+                            let streamed=RoleText.display(live.partial,actor:live.actor,cast:app.cast)
+                            if streamed.isEmpty { message(DialoguePiece(live.actor,"…")) }
+                            else {
+                                ForEach(streamed.indices,id:\.self) { n in message(streamed[n]) }
+                            }
+                        }
+                        if !live.error.isEmpty {
+                            VStack(spacing:8) {
+                                Text(live.error).font(.footnote).multilineTextAlignment(.center)
+                                Button("重新生成"){retry()}.font(.subheadline.weight(.semibold)).foregroundStyle(chatAmber)
+                            }.padding(12).background(chatInk.opacity(0.85),in:RoundedRectangle(cornerRadius:14))
                         }
                         Color.clear.frame(height:1).id("tail")
                     }
@@ -410,7 +360,7 @@ struct ChatView:View {
                 .onChange(of:tape.pieces.last?.id) { _,_ in
                     withAnimation(.easeOut(duration:0.2)) { reader.scrollTo("tail",anchor:.bottom) }
                 }
-                .onChange(of:partial) { _,_ in reader.scrollTo("tail",anchor:.bottom) }
+                .onChange(of:live.partial) { _,_ in reader.scrollTo("tail",anchor:.bottom) }
                 .onChange(of:frame.size.height) { _,_ in
                     if typing { reader.scrollTo("tail",anchor:.bottom) }
                 }
@@ -556,7 +506,7 @@ struct ChatView:View {
             Section {
                 ForEach(app.cast.indices,id:\.self) { i in
                     Button {
-                        speaker=i
+                        archive.speaker(key,i)
                         panel=nil
                         toast="接下来由\(app.cast[i].name)回应"
                     } label: {
@@ -594,7 +544,7 @@ struct ChatView:View {
                 Toggle("流式显示",isOn:$app.streaming)
                 Toggle("显示剧情线索",isOn:$showClues)
             } footer: {
-                Text("本次为本机试演，使用内置剧情片段。")
+                Text(ModelHub.shared.enabled ? "当前使用已配置的模型接口。":"当前使用离线剧情。在「我的」中打开「模型与接口」可连接真实模型。")
             }
         }
         .scrollContentBackground(.hidden).background(Color.paper)
@@ -619,7 +569,7 @@ struct ChatView:View {
                     current.pieces.append(DialoguePiece(-3,"scene\(artIndex)"))
                     current.updated=Date()
                     archive.replace(key,with:current)
-                    redo=nil
+                    live.retry=nil
                     panel=nil
                 } label: {
                     Text("插入场景图").frame(maxWidth:.infinity)
@@ -638,11 +588,12 @@ struct ChatView:View {
         }
         .padding(22).background(Color.paper)
         .navigationTitle("青丘随行笺")
-        .onChange(of:note) { _,newValue in archive.notes[key]=newValue }
+        .onChange(of:note) { _,newValue in archive.note(key,newValue) }
     }
 
     private func prepare() {
-        note=archive.notes[key] ?? ""
+        note=archive.note(key)
+        draft=archive.draft(key)
         if archive.threads[key] != nil { return }
         let k = index
         let first = room.person
@@ -664,11 +615,20 @@ struct ChatView:View {
             pieces.append(DialoguePiece(-1,world.blurb))
             pieces.append(DialoguePiece(first,"你也到了。我们先去哪里？"))
         }
-        archive.replace(key,with:ThreadTape(pieces:pieces))
+        var initial=ThreadTape(pieces:pieces)
+        // Let the model see the same opening that the user can read.
+        for piece in pieces where piece.speaker >= -2 {
+            let role=piece.speaker == -2 ? "user":"assistant"
+            let label = piece.speaker == -1 ? "旁白：" : (piece.speaker >= 0 ? app.cast[piece.speaker].name + "：" : "")
+            if initial.turns.last?["role"] == role {
+                let i=initial.turns.count-1
+                initial.turns[i]["content",default:""] += "\n"+label+piece.text
+            } else { initial.turns.append(["role":role,"content":label+piece.text]) }
+        }
+        archive.replace(key,with:initial)
     }
     private func save() {
-        archive.bookmarks[key]=tape
-        app.saves.insert(room.world,at:0)
+        archive.save(key,app:app)
         toast="已存入旅途存档"
     }
 
@@ -682,55 +642,15 @@ struct ChatView:View {
         current.takes += 1
         draft=""
         typing=false
-        redo=current
-        respond(current)
+        archive.draft(key,"")
+        current.turns.append(["role":"user","content":input])
+        live.alternate=0
+        archive.start(key,actor:active,history:current,app:app)
     }
-
     private func retry() {
-        guard !running,let prior=redo else { return }
-        alternate += 1
-        respond(prior)
+        guard !running,let prior=live.retry else {return}
+        live.alternate += 1
+        archive.start(key,actor:active,history:prior,app:app)
     }
-
-    private func respond(_ history:ThreadTape) {
-        var current=history
-        let order=history.takes-1+alternate
-        let line=storyLines[index][order % storyLines[index].count]
-        let actor=active
-        if app.guestWorlds.contains(room.world) && (history.takes == 1 || history.takes % 3 == 0) {
-            let strangers = ["挑灯的小贩从你身边经过，递来一封没有署名的短笺。", "一位披着薄斗篷的旅人向你点点头，目光在你的行囊上停了一瞬。", "一名背着药篓的姑娘突然停下脚步，像是认出了你。"]
-            current.pieces.append(DialoguePiece(-1,strangers.randomElement() ?? strangers[0]))
-        } else {
-            current.pieces.append(DialoguePiece(-1,sceneBeats[index][(order+1)%2]))
-        }
-        archive.replace(key,with:current)
-        let streaming=app.streaming
-        writing=Task { @MainActor in
-            try? await Task.sleep(nanoseconds:280_000_000)
-            if Task.isCancelled {return}
-            if streaming {
-                for character in line {
-                    if Task.isCancelled {return}
-                    partial.append(character)
-                    try? await Task.sleep(nanoseconds:53_000_000)
-                }
-            }
-            if Task.isCancelled {return}
-            var finished=tape
-            finished.pieces.append(DialoguePiece(actor,line))
-            archive.replace(key,with:finished)
-            partial=""
-            writing=nil
-        }
-    }
-    private func cancel() {
-        writing?.cancel()
-        writing=nil
-        if !partial.isEmpty {
-            var partialTape=tape
-            partialTape.pieces.append(DialoguePiece(active,partial))
-            archive.replace(key,with:partialTape)
-            partial=""
-        }
-    }
+    private func cancel() { archive.stop(key,app:app) }
 }

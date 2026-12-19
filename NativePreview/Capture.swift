@@ -90,6 +90,23 @@ private enum NativeDemoCapture {
                 ])
             }
             try await save("chat", in: destination, settle: 1450)
+            let store=ChatArchive.shared
+            guard let deck=store.deck else { throw ModelProblem("无法打开快捷会话") }
+            let main=ChatKey(world:0,person:0),second=ChatKey(world:1,person:1)
+            store.draft(second,"信还在我手里。")
+            deck.opened=true
+            try await save("sidebar",in:destination)
+            deck.search="裴朔"
+            try await save("filtered",in:destination)
+            precondition(store.list(app,query:deck.search)==[second])
+            deck.select(second,app:app)
+            try await save("switched",in:destination)
+            precondition(store.visible==second && store.draft(main).isEmpty)
+            deck.select(main,app:app)
+            await pause(440)
+            precondition(store.visible==main && store.draft(second)=="信还在我手里。")
+            store.draft(second,"")
+            app.featured=0
             app.room = nil
             await pause(1000)
             app.make()
@@ -138,6 +155,8 @@ private enum NativeDemoCapture {
             await pause(650)
             navigate(app, at: 0, route: .search)
             try await save("search", in: destination)
+            try "Testing conversation isolation and rendering".write(to:destination.appendingPathComponent("capture-progress.txt"),atomically:true,encoding:.utf8)
+            try await ChatChecks.check(app)
             try "OK\n".write(to: outcome, atomically: true, encoding: .utf8)
         } catch {
             try? ("ERROR " + error.localizedDescription).write(to: outcome, atomically: true, encoding: .utf8)

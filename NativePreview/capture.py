@@ -15,7 +15,7 @@ APP = ROOT / "build/simulator/Chunting.app"
 SCREENS = ROOT / "build/screens"
 IDENTIFIER = "com.ruanfanguan.demo.qa"
 NAMES = (
-    "home chat create conversations collection world person gallery people book presets "
+    "home chat sidebar filtered switched create conversations collection world person gallery people book presets "
     "regex memory profile persona connections plugins saves appearance imports about search settings worlds launch worldnew personnew world1 world2 world3 person1 person2 person3"
 ).split()
 

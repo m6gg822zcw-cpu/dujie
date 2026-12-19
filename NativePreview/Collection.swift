@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-// Per-session drafts keep design edits separate from the installed library.
-private enum ArchiveKind: String, CaseIterable, Identifiable {
+// The native library is independent from the original app container.
+enum ArchiveKind: String, CaseIterable, Identifiable {
     case lore = "世界书", preset = "预设", regex = "正则脚本", memory = "长期记忆"
     var id: String { rawValue }
     var icon: String {
@@ -31,8 +31,8 @@ private enum ArchiveKind: String, CaseIterable, Identifiable {
     }
 }
 
-private struct ArchiveItem: Identifiable {
-    let id = UUID()
+struct ArchiveItem: Identifiable, Codable {
+    var id = UUID()
     var title: String = ""
     var body: String = ""
     var active = true
@@ -45,36 +45,93 @@ private struct ArchiveItem: Identifiable {
     var role = "系统"
     var phase = "显示时"
     var replacement = ""
+    var world = -1
+    var person: Int?
+    var automaticKey: String?
 }
 
-private final class ArchiveStore: ObservableObject {
+final class ArchiveStore: ObservableObject {
     static let shared = ArchiveStore()
-    @Published var lore = [
+    @Published var lore: [ArchiveItem] = [
         ArchiveItem(title: "月下渡口", body: "月圆子时，渡口浮出水面。摆渡人只收旧铜钱。", group: "青丘地志", keys: "渡口，月圆，乌篷船"),
         ArchiveItem(title: "逆流河", body: "青丘与人间隔着一条倒流的河。潮头向里时，渡船方能靠岸。", group: "青丘地志", keys: "潮水，河面"),
         ArchiveItem(title: "点名之禁", body: "船家点名时，若有旁人先应，登船的就会变成那个人。", group: "渡船禁忌", trigger: "常驻", position: "角色设定后"),
         ArchiveItem(title: "失影之人", body: "七年前的上元夜，一名佩剑少年在此失去了影子。", active: false, group: "人物旧事", keys: "裴朔，影子", trigger: "向量检索")
-    ]
-    @Published var prompts = [
+    ] { didSet { persist() } }
+    @Published var prompts: [ArchiveItem] = [
         ArchiveItem(title: "世界基调", body: "从青丘渡口的声音和光影写起，让细节交代异事。"),
         ArchiveItem(title: "角色视角", body: "角色依照各自所见、所知行动，保留彼此间的信息差。"),
         ArchiveItem(title: "叙事节奏", body: "一轮只推进一个关键变化，给旅人留下选择。", role: "助手"),
         ArchiveItem(title: "对白格式", body: "用引号标出台词，动作和环境另起一段。")
-    ]
-    @Published var scripts = [
-        ArchiveItem(title: "折叠推演", body: #"<推演>([\s\S]*?)</推演>"#, replacement: "<details><summary>推演</summary>$1</details>"),
+    ] { didSet { persist() } }
+    @Published var scripts: [ArchiveItem] = [
+        ArchiveItem(title: "隐藏推演", body: #"<推演>([\s\S]*?)</推演>"#),
         ArchiveItem(title: "清理统计尾注", body: #"<字数楼层>.*?</字数楼层>"#),
         ArchiveItem(title: "统一称呼", body: "渡客", active: false, phase: "发送时", replacement: "旅人")
-    ]
-    @Published var memories = [
+    ] { didSet { persist() } }
+    @Published var memories: [ArchiveItem] = [
         ArchiveItem(title: "渡口的铜钱", body: "云昭将一枚缺角的旧铜钱交给了我，嘱咐我留到回程再用。", group: "青丘夜渡"),
         ArchiveItem(title: "褪色的红绳", body: "裴朔一直在找七年前失踪的孩子。剑柄上的红绳是唯一的线索。", group: "青丘夜渡")
-    ]
-    @Published var temperature = 0.85
-    @Published var topP = 0.95
-    @Published var context = 8192
-    @Published var autoMemo = true
-    @Published var interval = 20
+    ] { didSet { persist() } }
+    @Published var temperature = 0.85 { didSet { persist() } }
+    @Published var topP = 0.95 { didSet { persist() } }
+    @Published var context = 8192 { didSet { persist() } }
+    @Published var autoMemo = false { didSet { persist() } }
+    @Published var interval = 20 { didSet { persist() } }
+    @Published private(set) var saveFailed = false
+    private var loaded = false
+    private var pending: DispatchWorkItem?
+    private static let writes = DispatchQueue(label:"app.dujie.compendium",qos:.utility)
+    private static var file: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("compendium-v1.json")
+    }
+    private struct Snapshot: Codable {
+        var lore, prompts, scripts, memories: [ArchiveItem]
+        var temperature, topP: Double
+        var context, interval: Int
+        var autoMemo: Bool
+    }
+    private init() {
+        if FileManager.default.fileExists(atPath: Self.file.path) {
+            do {
+                let state = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf:Self.file))
+                lore = state.lore
+                prompts = state.prompts
+                scripts = state.scripts
+                memories = state.memories
+                temperature = state.temperature
+                topP = state.topP
+                context = state.context
+                autoMemo = state.autoMemo
+                interval = max(5,state.interval)
+            } catch {
+                saveFailed = true
+                lore = []; prompts = []; scripts = []; memories = []
+                return
+            }
+        } else {
+            for i in lore.indices { lore[i].world = 0 }
+            for i in prompts.indices { prompts[i].world = 0 }
+            for i in memories.indices { memories[i].world = 0 }
+        }
+        loaded = true
+    }
+    private func persist() {
+        guard loaded else { return }
+        let state = Snapshot(lore:lore, prompts:prompts, scripts:scripts, memories:memories, temperature:temperature, topP:topP, context:context, interval:interval, autoMemo:autoMemo)
+        pending?.cancel()
+        let job = DispatchWorkItem {
+            do {
+                try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try JSONEncoder().encode(state).write(to: Self.file, options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+                DispatchQueue.main.async { if ArchiveStore.shared.saveFailed { ArchiveStore.shared.saveFailed = false } }
+            } catch {
+                DispatchQueue.main.async { ArchiveStore.shared.saveFailed = true }
+            }
+        }
+        pending = job
+        Self.writes.asyncAfter(deadline:.now()+0.15,execute:job)
+    }
     func items(_ kind: ArchiveKind) -> [ArchiveItem] {
         switch kind {
         case .lore: return lore
@@ -357,7 +414,7 @@ private struct ArchiveProfile: View {
                             }
                         }
                     }
-                    NavigationLink(value: Route.book) {
+                    NavigationLink { ArchiveEditor(kind:.lore, world:world) } label: {
                         HStack { Label("世界书", systemImage: "book.closed"); Spacer(); Image(systemName: "chevron.right").font(.footnote) }
                     }
                 }
@@ -439,6 +496,7 @@ private struct ArchiveEditProfile: View {
 
 private struct ArchiveEditor: View {
     let kind: ArchiveKind
+    var world: Int? = nil
     @EnvironmentObject var app: Studio
     @ObservedObject private var shelf = ArchiveStore.shared
     @State private var draft: ArchiveItem?
@@ -446,7 +504,10 @@ private struct ArchiveEditor: View {
     @State private var search = ""
     @State private var searching = false
     private var records: [ArchiveItem] {
-        shelf.items(kind).filter { search.isEmpty || ($0.title + $0.body + $0.group + $0.keys).localizedCaseInsensitiveContains(search) }
+        shelf.items(kind).filter { item in
+            if let world, item.world != -1, item.world != world { return false }
+            return search.isEmpty || (item.title + item.body + item.group + item.keys).localizedCaseInsensitiveContains(search)
+        }
     }
     private var groups: [String] {
         records.reduce(into: [String]()) { acc, item in
@@ -455,6 +516,7 @@ private struct ArchiveEditor: View {
     }
     var body: some View {
         List {
+            if shelf.saveFailed { Text("典藏无法存储，请先检查设备空间。").foregroundStyle(Color.cinnabar) }
             if searching {
                 TextField("搜索标题、关键词或正文", text: $search)
                     .submitLabel(.search)
@@ -476,10 +538,12 @@ private struct ArchiveEditor: View {
             }
             if kind == .memory {
                 Section {
-                    Toggle("自动整理", isOn: $shelf.autoMemo)
+                    Toggle("自动摘录会话", isOn: $shelf.autoMemo)
                     if shelf.autoMemo {
                         Stepper("每 \(shelf.interval) 层整理一次", value: $shelf.interval, in: 5...100, step: 5)
                     }
+                } footer: {
+                    Text("联网对话时，在本机提取整段会话中的关键句。自动摘录仅在原会话使用。")
                 }
             }
             if kind == .lore || kind == .memory {
@@ -519,7 +583,10 @@ private struct ArchiveEditor: View {
                         Image(systemName: searching ? "xmark.circle" : "magnifyingglass")
                     }.accessibilityLabel(searching ? "关闭搜索" : "搜索")
                 }
-                Button { draft = ArchiveItem() } label: { Image(systemName: "plus") }.accessibilityLabel("添加\(kind.unit)")
+                Button {
+                    let scope = kind == .lore || kind == .memory ? (world ?? app.featured) : -1
+                    draft = ArchiveItem(world:scope)
+                } label: { Image(systemName: "plus") }.accessibilityLabel("添加\(kind.unit)")
             }
         }
         .sheet(item: $draft) { item in
@@ -528,6 +595,10 @@ private struct ArchiveEditor: View {
         .sheet(isPresented: $settings) { ArchiveParameters() }
     }
     private func summary(_ item: ArchiveItem) -> String {
+        let name = app.worlds.indices.contains(item.world) ? app.worlds[item.world].name + " · " : ""
+        return name + subtitle(item)
+    }
+    private func subtitle(_ item: ArchiveItem) -> String {
         switch kind {
         case .lore: return item.trigger + " · " + (item.trigger == "关键词" && !item.keys.isEmpty ? item.keys : item.position)
         case .memory: return item.body
@@ -561,6 +632,7 @@ private struct ArchiveEditor: View {
 private struct ArchiveDraft: View {
     let kind: ArchiveKind
     @State var item: ArchiveItem
+    @EnvironmentObject private var app: Studio
     let groups: [String]
     @ObservedObject private var shelf = ArchiveStore.shared
     @Environment(\.dismiss) private var dismiss
@@ -568,6 +640,10 @@ private struct ArchiveDraft: View {
         self.kind = kind
         _item = State(initialValue: item)
         self.groups = groups
+    }
+    private var regexValid: Bool {
+        guard kind == .regex else { return true }
+        return !item.body.isEmpty && item.body.utf16.count <= 512 && (try? NSRegularExpression(pattern:item.body)) != nil
     }
     private var contentName: String {
         switch kind {
@@ -583,6 +659,14 @@ private struct ArchiveDraft: View {
                 Section {
                     TextField("\(kind.unit)名称", text: $item.title)
                     Toggle("启用", isOn: $item.active)
+                    if let person = item.person, app.cast.indices.contains(person), app.worlds.indices.contains(item.world) {
+                        LabeledContent("仅此会话",value:app.worlds[item.world].name + " · " + app.cast[person].name)
+                    } else {
+                        Picker("适用世界",selection:$item.world) {
+                            Text("全部世界").tag(-1)
+                            ForEach(app.worlds.indices,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
+                        }
+                    }
                     if kind == .lore || kind == .memory {
                         HStack {
                             Text("分组")
@@ -603,7 +687,7 @@ private struct ArchiveDraft: View {
                 }
                 if kind == .regex {
                     Picker("执行时机", selection: $item.phase) {
-                        ForEach(["发送时","接收时","显示时","编辑时"], id: \.self) { Text($0) }
+                        ForEach(["发送时","显示时"], id: \.self) { Text($0) }
                     }
                 }
                 Section(contentName) {
@@ -611,6 +695,7 @@ private struct ArchiveDraft: View {
                         .lineLimit(4...15).autocorrectionDisabled()
                 }
                 if kind == .regex {
+                    if !regexValid { Text("请检查表达式，长度不能超过 512。").foregroundStyle(Color.cinnabar) }
                     Section("替换内容") {
                         TextField("留空则移除匹配内容", text: $item.replacement, axis: .vertical).lineLimit(3...10)
                     }
@@ -625,7 +710,7 @@ private struct ArchiveDraft: View {
                         if item.group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { item.group = "未分组" }
                         shelf.upsert(kind, item)
                         dismiss()
-                    }.disabled(item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.disabled(!regexValid || item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || item.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -635,7 +720,10 @@ private struct ArchiveDraft: View {
             Picker("触发方式", selection: $item.trigger) {
                 ForEach(["关键词","向量检索","常驻"], id: \.self) { Text($0) }
             }.pickerStyle(.segmented)
-            if item.trigger == "关键词" { TextField("关键词，用逗号分隔", text: $item.keys) }
+            if item.trigger != "常驻" { TextField("关键词，用逗号分隔", text: $item.keys) }
+            if item.trigger == "向量检索" {
+                Text("本机使用字词向量对照最近的消息，无需外部接口。").font(.footnote).foregroundStyle(.secondary)
+            }
         }
         Section("注入") {
             Picker("注入位置", selection: $item.position) {
