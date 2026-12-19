@@ -452,26 +452,38 @@ struct PluginMessageRow:View {
             }
         }
     }
+    private func inlineView(_ package:PluginPackage, _ fragment:PluginFragment, _ mid:String) -> some View {
+        let launch = PluginLaunch(package:package,action:nil,key:key,messageID:mid,fragmentID:fragment.id)
+        let revision = vault.revision(package.id)?.uuidString ?? ""
+        let identity = [mid, package.id, fragment.id, revision]
+        return InlinePlugin(launch:launch).id(identity)
+    }
+
+    @ViewBuilder
+    private func controls(_ package:PluginPackage, _ role:String, _ mid:String) -> some View {
+        ForEach(mounts(package,role)) { fragment in
+            inlineView(package,fragment,mid)
+        }
+        if role=="assistant" {
+            let actions = package.actions.filter { $0.kind=="lastMessageActions" }
+            ForEach(actions) { item in
+                Button {
+                    selected=PluginLaunch(package:package,action:item,key:key,messageID:mid)
+                } label:{
+                    Text(item.label).font(.footnote).padding(.horizontal,12).padding(.vertical,6)
+                        .background(.ultraThinMaterial,in:Capsule())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
     var body:some View {
         let packages=available
         if !packages.isEmpty,let mid=piece.turnID,
            let row=ChatArchive.shared.threads[key]?.turns.last(where:{$0["id"]==mid}),let role=row["role"] {
             VStack(spacing:1) {
                 ForEach(packages,id:\.id) { package in
-                    ForEach(mounts(package,role)) { fragment in
-                        InlinePlugin(launch:PluginLaunch(package:package,action:nil,key:key,messageID:mid,fragmentID:fragment.id))
-                            .id(mid+":"+fragment.id+":"+(vault.revision(package.id)?.uuidString ?? ""))
-                    }
-                    if role=="assistant" {
-                        ForEach(package.actions.filter{$0.kind=="lastMessageActions"}) { item in
-                            Button {
-                                selected=PluginLaunch(package:package,action:item,key:key,messageID:mid)
-                            } label:{
-                                Text(item.label).font(.footnote).padding(.horizontal,12).padding(.vertical,6)
-                                    .background(.ultraThinMaterial,in:Capsule())
-                            }.buttonStyle(.plain)
-                        }
-                    }
+                    controls(package,role,mid)
                 }
             }.fullScreenCover(item:$selected) { launch in PluginWindow(launch:launch).environmentObject(app) }
         }

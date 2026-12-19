@@ -734,8 +734,7 @@ private struct ArchiveDraft: View {
                             TextField("新分组名", text: $item.group).multilineTextAlignment(.trailing)
                             if !groups.isEmpty {
                                 Menu {
-                                    let sections=Dictionary(grouping:records,by:\.group)
-                ForEach(groups, id: \.self) { group in Button(group) { item.group = group } }
+                                    ForEach(groups, id: \.self) { group in Button(group) { item.group = group } }
                                 } label: { Image(systemName: "chevron.down.circle") }.accessibilityLabel("选择分组")
                             }
                         }

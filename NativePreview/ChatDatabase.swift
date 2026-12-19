@@ -300,7 +300,8 @@ private final class ConversationDB {
 
 
 // SQLite work, schema migration and plist decoding never run on the UI executor.
-final class ChatFiles {
+// The connection is opened and accessed exclusively on the serial queue below.
+final class ChatFiles: @unchecked Sendable {
     let directory:URL
     let queue=DispatchQueue(label:"app.dujie.chunting.conversations",qos:.userInitiated)
     private var db:ConversationDB?
