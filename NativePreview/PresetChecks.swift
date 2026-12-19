@@ -2,7 +2,41 @@
 import Foundation
 
 @MainActor enum PresetChecks {
+    // Use only synthetic prompt text. The positions match the 100-row export.
+    static func checkOrder() throws {
+        let markers = [16:"worldInfoBefore",19:"personaDescription",22:"charDescription",
+                       25:"charPersonality",28:"scenario",32:"worldInfoAfter",
+                       35:"dialogueExamples",94:"chatHistory"]
+        var definitions=[[String:Any]]()
+        var order=[[String:Any]]()
+        var expected=[String]()
+        for i in 1...100 {
+            let id=markers[i] ?? "p\(i)"
+            let enabled=i != 8 && i != 30
+            definitions.append(["identifier":id,"content":markers[i]==nil ? id:"","marker":markers[i] != nil,"role":"system"])
+            order.append(["identifier":id,"enabled":enabled])
+            if i==94 {expected += ["history","input"]}
+            if enabled,markers[i]==nil {expected.append(id)}
+        }
+        let group:[String:Any]=["character_id":100001,"order":order]
+        let payload:[String:Any]=["prompts":Array(definitions.reversed()),"prompt_order":[group]]
+        let bytes=try JSONSerialization.data(withJSONObject:payload)
+        let source=String(decoding:bytes,as:UTF8.self)
+        guard let batch=try DocumentImport.fromText(source).first,batch.items.count==92,
+              batch.markers==8,batch.items.filter({$0.active}).count==90,
+              batch.items.first?.presetPlan?.anchors.map(\.slot)==markers.keys.sorted().map({$0-1}) else {
+            throw ModelProblem("100 项预设的 8 个标记位置或开关不符。")
+        }
+        let base=[["role":"system","content":"world"],["role":"assistant","content":"history"],["role":"user","content":"input"]]
+        let request=PresetRequest(messages:base,variables:[:],prompts:batch.items,lore:[],scripts:[],memories:[],
+                                  clock:2,timeline:[:],world:0,group:false,scope:"order-test")
+        let actual=request.compile().messages.dropFirst().compactMap{$0["content"]}
+        guard actual==expected,actual.firstIndex(of:"history")==84,actual.suffix(6)==expected.suffix(6) else {
+            throw ModelProblem("启用正文未按历史前 84 项、历史后 6 项排列。")
+        }
+    }
     static func run() async throws {
+        try checkOrder()
         let text = #"""
         {"name":"测试","other":{"unknown":12},"new_chat_prompt":"开启",
          "prompts":[{"identifier":"main","content":"致{{user}}"},

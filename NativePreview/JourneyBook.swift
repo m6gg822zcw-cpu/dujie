@@ -40,6 +40,22 @@ struct JourneyPlan: Codable {
     var presetID: String? = nil
     var guests = [JourneyGuest]()
 
+    var referencedActors:Set<Int> {
+        var result=Set(members)
+        if let second {result.insert(second)}
+        result.formUnion(guests.compactMap(\.promoted))
+        return result
+    }
+
+    // A deleted preset must not make an otherwise valid save unreadable.
+    @MainActor
+    mutating func useAvailablePreset(for key:ChatKey) -> Bool {
+        guard let selection=presetID,!selection.isEmpty,
+              !Compendium.presets(room:key.room).contains(where:{$0["id"]==selection}) else {return true}
+        presetID=nil
+        return false
+    }
+
     func encounter(take:Int) -> String? {
         let present=guests.filter{$0.present && $0.promoted==nil}
         guard randomNPC,!present.isEmpty,take>0 else {return nil}

@@ -26,6 +26,7 @@ struct SavedChat:Codable,Identifiable {
     let takes:Int
     let id:String
     let beforeRestore:Bool
+    var actors:Set<Int>? = nil
 }
 
 struct ChatContext:Codable {
@@ -40,7 +41,11 @@ struct ChatCheckpoint:Codable {
     var context:ChatContext
     var tape:ThreadTape
     init(key:ChatKey,tape:ThreadTape,context:ChatContext,backup:Bool=false) {
-        info=SavedChat(key:key,date:Date(),preview:ChatSummary(key,tape).last,takes:tape.takes,id:UUID().uuidString,beforeRestore:backup)
+        let summary=ChatSummary(key,tape)
+        var people=summary.actors
+        if let speaker=context.speaker {people.insert(speaker)}
+        if let plan=context.plan {people.formUnion(plan.referencedActors)}
+        info=SavedChat(key:key,date:Date(),preview:summary.last,takes:tape.takes,id:UUID().uuidString,beforeRestore:backup,actors:people)
         self.tape=tape
         self.context=context
     }
@@ -489,6 +494,19 @@ extension ChatFiles {
         try await restored.load()
         await restored.fetch(a)
         precondition(restored.speaker(a)==1 && restored.bookmarks[a]?.pieces.last?.text=="新事件")
+        guard restored.savedChats.first?.actors?.contains(1)==true else {
+            throw ModelProblem("存档中的发言人未受删除保护。")
+        }
+        var plan=JourneyPlan()
+        plan.members=[0,1]
+        plan.second=2
+        plan.guests=[JourneyGuest(name:"测试",occupation:"药师",knowledge:"",promoted:3)]
+        plan.presetID="missing-"+UUID().uuidString
+        let context=ChatContext(speaker:1,note:"测试",draft:nil,plan:plan)
+        let onlySaved=ChatCheckpoint(key:a,tape:loaded,context:context)
+        guard onlySaved.info.actors==Set([0,1,2,3]),!plan.useAvailablePreset(for:a),plan.presetID==nil else {
+            throw ModelProblem("存档角色保护或已移除预设回退失败。")
+        }
         let unchanged=try Data(contentsOf:file)
         precondition(unchanged==payload)
         let exported=try await restored.files.exportAll(contexts:[a:ChatContext(speaker:1,note:nil,draft:nil,plan:nil)])

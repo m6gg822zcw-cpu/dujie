@@ -841,6 +841,7 @@ struct RoomView:View {
 
     private func sendNow(_ raw:String) {
         guard !running else {return}
+        guard !archive.isSaving(key) else {toast="正在写入存档，请稍后再试。";return}
         let input=raw.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !input.isEmpty else {return}
         var current=tape

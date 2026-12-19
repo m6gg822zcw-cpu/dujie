@@ -242,6 +242,7 @@ private struct RequestDetail:View {
                 LabeledContent("预估输入",value:"\(r.parts.estimate) Token")
                 LabeledContent("裁剪历史",value:"\(r.parts.omitted) 条")
                 if let usage=stats.usage {LabeledContent("服务返回用量",value:"\(usage) Token")}
+                if let charge=stats.charge {LabeledContent("服务返回费用",value:String(charge)+"（接口原单位）")}
                 LabeledContent("响应",value:stats.mode+" "+stats.mime)
                 LabeledContent("首字节",value:ms(stats.firstByte))
                 LabeledContent("首段正文",value:ms(stats.firstContent))

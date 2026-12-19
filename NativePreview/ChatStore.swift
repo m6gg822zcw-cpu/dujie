@@ -262,7 +262,9 @@ struct ChatIndex: Codable {
     func references(person:Int)->Bool {
         summaries.contains{$0.key.person==person || $0.value.actors.contains(person)}
             || index.speakers.values.contains(person) || damaged.contains{$0.person==person}
-            || savedChats.contains{$0.key.person==person} || index.drafts.keys.contains{$0.person==person}
+            || savedChats.contains{$0.key.person==person || $0.actors?.contains(person)==true}
+            || index.drafts.keys.contains{$0.person==person}
+            || JourneyBook.shared.plans.values.contains{$0.referencedActors.contains(person)}
     }
     private func refreshSaved(_ world:Int,app:Studio) {
         if let recent=savedChats.first(where:{$0.key.world==world && !$0.beforeRestore}) {
@@ -374,10 +376,16 @@ struct ChatIndex: Codable {
         app.talk(world:world,person:person,journey:key?.journey)
     }
     private func apply(_ context:ChatContext,key:ChatKey,app:Studio)throws {
-        if let character=context.speaker,app.cast.indices.contains(character) {index.speakers[key]=character}
+        if var plan=context.plan {
+            let available=plan.useAvailablePreset(for:key)
+            try JourneyBook.shared.apply(plan,for:key,app:app)
+            if !available {app.notice("存档使用的预设已移除，现沿用世界设置。")}
+        }
+        if let character=context.speaker,app.cast.indices.contains(character),app.cast[character].removed != true {
+            index.speakers[key]=character
+        } else {index.speakers[key]=nil}
         index.notes[key]=context.note
         index.drafts[key]=context.draft
-        if let plan=context.plan {try JourneyBook.shared.apply(plan,for:key,app:app)}
     }
     @discardableResult
     func restoreCheckpoint(_ key:ChatKey,app:Studio)->Bool {
@@ -392,13 +400,14 @@ struct ChatIndex: Codable {
         let revision=summaries[key]?.revision
         threads[key]=copy
         summaries[key]=summary
-        Compendium.rewind(room:key.room,history:copy.turns)
+        let restoredTurns=copy.turns
         let token=UUID()
         mutations[key]=token
         files.commit(index,summary:summary,tape:copy,prior:present,revision:revision,save:prior){[weak self] ok in
             guard let self,self.mutations[key]==token else {return}
             self.mutations[key]=nil
             if ok {
+                Compendium.rewind(room:key.room,history:restoredTurns)
                 self.savedChats.insert(prior.info,at:0)
             } else {
                 self.storageFailure=true
@@ -464,7 +473,7 @@ struct ChatIndex: Codable {
             tape.pending=nil
             tape.ensureTurnIDs()
             var entry=ChatCheckpoint(key:key,tape:tape,context:copy.context,backup:copy.info.beforeRestore)
-            entry.info=SavedChat(key:key,date:copy.info.date,preview:entry.info.preview,takes:tape.takes,id:entry.info.id,beforeRestore:copy.info.beforeRestore)
+            entry.info=SavedChat(key:key,date:copy.info.date,preview:entry.info.preview,takes:tape.takes,id:entry.info.id,beforeRestore:copy.info.beforeRestore,actors:entry.info.actors)
             checkpoints.append(entry)
         }
         guard let first=rows.first?.0.key else {throw ModelProblem("无可恢复的记录。")}
@@ -562,12 +571,14 @@ struct ChatIndex: Codable {
 
     // The committed message is never replaced by a streaming candidate.
     // A retry can therefore fail without invalidating the prior answer.
+    func isSaving(_ key:ChatKey)->Bool {mutations[key] != nil}
     func resumePartial(_ key:ChatKey,app:Studio) {
         guard let live=sessions[key],!live.running,!live.interrupted.isEmpty,let prior=live.retry else {return}
         guard ModelHub.shared.enabled else {live.error="请先启用模型接口。";return}
         start(key,actor:live.actor,history:prior,app:app,retry:true,continuation:live.interrupted)
     }
     func start(_ key:ChatKey,actor:Int,history:ThreadTape,app:Studio,retry:Bool=false,continuation:String="") {
+        guard !isSaving(key) else {app.notice("正在写入存档，请稍后再试。");return}
         let live=session(key)
         guard !live.running,let last=history.turns.last,let fallback=last["content"],
               app.worlds.indices.contains(key.world) else {return}
