@@ -697,7 +697,12 @@ struct ChatView:View {
         let order=history.takes-1+alternate
         let line=storyLines[index][order % storyLines[index].count]
         let actor=active
-        current.pieces.append(DialoguePiece(-1,sceneBeats[index][(order+1)%2]))
+        if app.guestWorlds.contains(room.world) && (history.takes == 1 || history.takes % 3 == 0) {
+            let strangers = ["挑灯的小贩从你身边经过，递来一封没有署名的短笺。", "一位披着薄斗篷的旅人向你点点头，目光在你的行囊上停了一瞬。", "一名背着药篓的姑娘突然停下脚步，像是认出了你。"]
+            current.pieces.append(DialoguePiece(-1,strangers.randomElement() ?? strangers[0]))
+        } else {
+            current.pieces.append(DialoguePiece(-1,sceneBeats[index][(order+1)%2]))
+        }
         archive.replace(key,with:current)
         let streaming=app.streaming
         writing=Task { @MainActor in

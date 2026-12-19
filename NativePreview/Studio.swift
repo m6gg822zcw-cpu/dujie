@@ -66,6 +66,7 @@ final class Studio: ObservableObject {
     @Published var favorites:Set<Int> = [0,2]
     @Published var selected:Set<Int> = [0,1]
     @Published var saves = [0,1]
+    @Published var guestWorlds = Set<Int>()
     @Published var multi = false
     @Published var streaming = true
     @Published var showChoices = true

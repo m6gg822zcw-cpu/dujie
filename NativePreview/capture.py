@@ -20,7 +20,7 @@ NAMES = (
 ).split()
 
 
-def run(*args, timeout=90, output=False, optional=False):
+def run(*args, timeout=285, output=False, optional=False):
     result = subprocess.run(
         [str(a) for a in args],
         timeout=timeout, check=not optional, text=True,
@@ -92,7 +92,7 @@ def copy_results(container):
     progress = container / "capture-progress.txt"
     last = ""
     start = time.monotonic()
-    while time.monotonic() - start < 200:
+    while time.monotonic() - start < 225:
         if progress.is_file():
             stage = progress.read_text().strip()
             if stage != last:
@@ -131,15 +131,23 @@ def copy_results(container):
 
 
 def main():
-    build()
-    device = iphone()
+    # CoreSimulator can take several minutes to index runtimes on a cold Mac.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(iphone)
+        build()
+        try:
+            device = pending.result()
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+            print("Retrying simulator discovery after runtime initialization", flush=True)
+            device = iphone()
     udid = device["udid"]
     launch_required = device["state"] != "Booted"
     print("Testing", device["name"], flush=True)
     try:
         if launch_required:
-            sim("boot", udid, timeout=90)
-        sim("bootstatus", udid, timeout=400)
+            sim("boot", udid, timeout=215)
+        sim("bootstatus", udid, timeout=520)
         sim("install", udid, APP)
         base = Path(sim("get_app_container", udid, IDENTIFIER, "data", output=True))
         container = base / "Documents/native-demo"

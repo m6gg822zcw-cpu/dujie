@@ -71,7 +71,7 @@ struct NewJourney:View {
     @State private var text = ""
     @State private var expand = true
     @State private var style = "山海志异"
-    @State private var randomNPC = true
+    @State private var randomNPC = false
     @State private var detent = PresentationDetent.height(361)
     private let kinds = ["开启旅途","创造世界","新建角色","导入文件"]
     private let symbols = ["paperplane.fill","mountain.2.fill","person.fill.badge.plus","square.and.arrow.down.fill"]
@@ -154,6 +154,9 @@ struct NewJourney:View {
             TextField("你的名字",text:$app.name)
             Toggle("多模型分配",isOn:$app.multi)
             Toggle("随机路人",isOn:$randomNPC)
+            if randomNPC {
+                Text("下一次发言时，有机会遇见一位过路人。").font(.footnote).foregroundStyle(.secondary)
+            }
             LabeledContent("当前预设",value:app.currentPreset)
         }
     }
@@ -210,6 +213,7 @@ struct NewJourney:View {
         let trimmed = nickname.trimmingCharacters(in:.whitespacesAndNewlines)
         if n==0 {
             if app.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {app.name="旅人"}
+            if randomNPC {app.guestWorlds.insert(id)} else {app.guestWorlds.remove(id)}
             finish{app.talk(world:id,person:member)}
         } else if n==1 {
             let index=app.worlds.count
