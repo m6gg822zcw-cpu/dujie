@@ -2,6 +2,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // Only defined for the simulator QA target. No capture code is linked in the
 // device preview. All files use that target's own disposable app container.
@@ -65,6 +66,78 @@ private enum NativeDemoCapture {
             app.tab = tab
         }
     }
+
+    static func waitForInput(_ desk:ImportDesk) async throws {
+        for _ in 0..<250 {
+            if !desk.loading {return}
+            await pause(60)
+        }
+        throw ModelProblem("文件读取超时")
+    }
+
+    static func checkImport(_ app:Studio,destination:URL) async throws {
+        let desk=ImportDesk.shared
+        let file=URL.documentsDirectory.appendingPathComponent("渡口·夜航_测试.json")
+        let broken=URL.documentsDirectory.appendingPathComponent("残缺预设.json")
+        defer {
+            try? FileManager.default.removeItem(at:file)
+            try? FileManager.default.removeItem(at:broken)
+            desk.reset()
+        }
+
+        // Synthetic contents only, matching the size and order table of a large export.
+        var prompts=[[String:Any]]()
+        var order=[[String:Any]]()
+        let headers=["叙事基调","人物视角","世界线索","对白与动作"]
+        let samples=["水声与月色贯穿渡口的夜。", "人物只知道亲历和听人说起的事。","灯笼每晃动一次，水面就多出一圈涟漪。","动作单独成行，人物对白保留各自语气。"]
+        for i in 0..<100 {
+            let label=i<4 ? headers[i] : "夜航 \(i+1)"
+            let body=i<92 ? samples[i % 4] : ""
+            prompts.append(["identifier":"p\(i)","name":label,"marker":i>=92,"content":body,"role":"system"])
+            order.append(["identifier":"p\(i)","enabled":i<90])
+        }
+        let group:[String:Any]=["character_id":100001,"order":order]
+        let payload:[String:Any]=["prompts":prompts,"prompt_order":[group]]
+        var data=try JSONSerialization.data(withJSONObject:payload)
+        let padding=262533-data.count
+        guard padding>0 else {throw ModelProblem("样本超出目标大小")}
+        prompts[91]["content"]=samples[3]+String(repeating:"潮",count:padding/3)+String(repeating:"a",count:padding%3)
+        data=try JSONSerialization.data(withJSONObject:["prompts":prompts,"prompt_order":[group]] as [String:Any])
+        guard data.count==262533 else {throw ModelProblem("样本长度不符")}
+        try data.write(to:file,options:.atomic)
+        try Data("{".utf8).write(to:broken)
+        await desk.refreshFolder()
+        guard desk.localFiles.contains(where:{$0.lastPathComponent==file.lastPathComponent}) else {throw ModelProblem("本机文件枚举失败")}
+        desk.receive(broken,app:app)
+        try await waitForInput(desk)
+        guard !desk.error.isEmpty,desk.current==nil else {throw ModelProblem("损坏 JSON 未正确报告")}
+        let shelf=ArchiveStore.shared
+        let before=shelf.prompts
+        let receiver=SpringDocumentPicker.Receiver { url in
+            if let url {desk.receive(url,app:app)}
+        }
+        let picker=UIDocumentPickerViewController(forOpeningContentTypes:[.data],asCopy:true)
+        receiver.documentPicker(picker,didPickDocumentsAt:[file])
+        try await waitForInput(desk)
+        guard let batch=desk.current,desk.error.isEmpty,batch.kind=="预设",batch.items.count==92,
+              batch.markers==8,batch.items.filter({$0.active}).count==90,shelf.prompts.count==before.count else {
+            throw ModelProblem("预览读取失败 "+desk.error)
+        }
+        try await save("importreview",in:destination)
+        desk.append(app)
+        guard shelf.prompts.count==before.count+92,shelf.prompts.suffix(92).filter({$0.active}).count==90,
+              shelf.prompts.last?.body.utf8.count==samples[3].utf8.count+padding else {throw ModelProblem("追加导入失败")}
+        try await save("importresult",in:destination,settle:2350)
+        shelf.replace(.preset,before)
+        desk.paste("雨落城南。",app:app)
+        try await waitForInput(desk)
+        guard desk.current?.kind=="世界" else {throw ModelProblem("正文粘贴失败")}
+        desk.external(file,app:app)
+        try await waitForInput(desk)
+        guard desk.current?.items.count==92 else {throw ModelProblem("文件打开失败")}
+        try ImportZip.check()
+    }
+
 
     static func run(_ app: Studio) async {
         let files = FileManager.default
@@ -148,6 +221,7 @@ private enum NativeDemoCapture {
             for (stem, route) in profile {
                 navigate(app, at: 3, route: route)
                 try await save(stem, in: destination)
+                if stem=="imports" {try await checkImport(app,destination:destination)}
             }
             navigate(app, at: 3, route: nil)
             await pause(430)

@@ -165,10 +165,12 @@ struct ChuntingApp:App {
     var body: some Scene {
         WindowGroup {
             StudioEntry().environmentObject(app)
+                .onOpenURL { url in ImportDesk.shared.external(url,app:app) }
         }
     }
 }
 struct ChuntingShell:View {
+    @ObservedObject private var importer=ImportDesk.shared
     @EnvironmentObject var app:Studio
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
@@ -180,6 +182,9 @@ struct ChuntingShell:View {
         }
         .tint(Color.cinnabar)
         .sensoryFeedback(.selection,trigger:app.tab)
+        .onChange(of:importer.requestNavigation,initial:true) { _,pending in
+            if pending {importer.navigate(app)}
+        }
         .onChange(of: app.multi) { _, enabled in
             if ModelHub.shared.multi != enabled { ModelHub.shared.settings.multi = enabled }
         }

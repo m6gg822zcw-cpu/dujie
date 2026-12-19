@@ -612,138 +612,174 @@ private struct AboutPanel: View {
 }
 
 private struct ImportPanel: View {
-    @EnvironmentObject var app: Studio
-    @State private var pickFile = false
-    @State private var loading = false
-    @State private var error = ""
-    @State private var file = ""
-    @State private var batches: [DocumentImport.Batch] = []
-    @State private var selected = 0
-    @State private var target = -1
-    @State private var enabled = false
-    @State private var showing = false
-    @State private var recent: [String] = []
+    @EnvironmentObject var app:Studio
+    @Environment(\.scenePhase) private var phase
+    @ObservedObject private var desk=ImportDesk.shared
+    @State private var picker=false
+    private var current:DocumentImport.Batch? { desk.current }
 
-    private func load(_ url: URL) {
-        error = ""
-        loading = true
-        Task { @MainActor in
-            defer { loading = false }
-            do {
-                let parsed = try await Task.detached(priority: .userInitiated) {
-                    try DocumentImport.read(url)
-                }.value
-                file = url.lastPathComponent
-                selected = 0
-                target = app.worlds.indices.contains(app.featured) ? app.featured : -1
-                enabled = false
-                batches = parsed
-                showing = true
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    private func append(_ batch: DocumentImport.Batch) {
-        guard let item = batch.items.first else { return }
-        switch batch.kind {
-        case "角色卡":
-            app.cast.append(Person(name:item.title,title:batch.category.isEmpty ? "同行者" : batch.category,bio:item.body,art:"cast\(app.cast.count % 4)"))
-        case "世界":
-            app.worlds.append(World(name:item.title,category:batch.category.isEmpty ? "自建世界" : batch.category,
-                                    place:batch.location.isEmpty ? "初始地点" : batch.location,blurb:item.body,
-                                    art:"scene\(app.worlds.count % 4)",members:[app.cast.indices.contains(app.avatar) ? app.avatar : 0],scene:1))
-        default:
-            guard let kind = ArchiveKind(rawValue:batch.kind) else { return }
-            let store = ArchiveStore.shared
-            if store.saveFailed {
-                showing = false
-                error = "典藏暂时无法存储，请检查本机空间后再试。"
-                return
-            }
-            var rows = batch.items
-            for i in rows.indices {
-                rows[i].world = target
-                rows[i].active = enabled && rows[i].active && kind != .regex
-            }
-            store.replace(kind, store.items(kind) + rows)
-        }
-        recent.insert("\(file) · \(batch.kind) \(batch.items.count)", at:0)
-        showing = false
-        app.notice("已将 \(batch.items.count) 项加入典藏")
-    }
-
-    private func review(_ batch: DocumentImport.Batch) -> some View {
-        let archive = ArchiveKind(rawValue:batch.kind)
-        return Form {
-            Section {
-                Text(file).font(.headline).lineLimit(2).truncationMode(.middle)
-                Picker("导入类型", selection:$selected) {
-                    ForEach(batches.indices,id:\.self) { n in Text(batches[n].kind).tag(n) }
-                }
-                if archive != nil {
-                    Picker("适用世界", selection:$target) {
-                        Text("全部世界").tag(-1)
-                        ForEach(app.worlds.indices,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
-                    }
-                    if archive != .regex { Toggle("沿用文件中的启用状态",isOn:$enabled) }
-                }
-            } footer: {
-                if archive == .regex { Text("仅保存正则规则，默认关闭。请在典藏中检查后手动启用。") }
-                else if archive != nil { Text("只追加文本条目，默认关闭。现有内容与模型参数保持不变。") }
-                else { Text("新建独立资料，同名内容会保留。") }
-            }
-            Section {
-                ForEach(batch.items.prefix(12)) { item in
-                    VStack(alignment:.leading,spacing:6) {
-                        Text(item.title).font(.headline).lineLimit(2)
-                        Text(String(item.body.prefix(300))).lineLimit(6).font(.subheadline).foregroundStyle(.secondary)
-                    }.padding(.vertical,4)
-                }
-            } header: { Text("共 \(batch.items.count) 项 · 预览前 \(min(12,batch.items.count)) 项") }
-              footer: { if batch.skipped > 0 { Text("已跳过 \(batch.skipped) 项空内容或不支持的字段。") } }
-        }
-        .settingsPage("确认导入")
-        .toolbar {
-            ToolbarItem(placement:.cancellationAction) { Button("取消") { showing = false } }
-            ToolbarItem(placement:.confirmationAction) { Button("追加导入") { append(batch) } }
-        }
-    }
-    var body: some View {
+    var body:some View {
         List {
-            Section {
-                Button { pickFile = true } label: {
-                    HStack {
-                        Label("从「文件」选择",systemImage:"folder").padding(.vertical,5)
+            if !desk.saved.isEmpty {
+                Section {
+                    Label(desk.saved,systemImage:"checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(herb)
+                }
+            }
+            if desk.loading {
+                Section {
+                    HStack(spacing:12) {
+                        ProgressView()
+                        VStack(alignment:.leading,spacing:5) {
+                            Text("正在读取资料").font(.headline)
+                            Text(desk.file).lineLimit(2).font(.footnote).foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        if loading { ProgressView() }
+                        Button("取消"){desk.reset()}.buttonStyle(.borderless)
+                    }.padding(.vertical,5)
+                }
+            } else {
+                if !desk.error.isEmpty {
+                    Section {
+                        Label(desk.file,systemImage:"exclamationmark.triangle").font(.headline).lineLimit(2)
+                        Text(desk.error).foregroundStyle(Color.cinnabar).font(.subheadline)
                     }
-                }.disabled(loading)
-                if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(Color.cinnabar) }
-            } footer: { Text("支持 8 MB 以内的 UTF-8 文本和 JSON。选择后先预览，再确认导入。") }
-            Section("可导入的资料") {
-                ProfileLabel(title:"角色卡 · JSON",symbol:"person.crop.circle",color:.cinnabar)
-                ProfileLabel(title:"世界 · TXT / JSON",symbol:"mountain.2",color:herb)
-                ProfileLabel(title:"世界书 · JSON",symbol:"book",color:indigoLeaf)
-                ProfileLabel(title:"预设提示词 · JSON",symbol:"slider.horizontal.3",color:persimmon)
-                ProfileLabel(title:"正则规则 · JSON",symbol:"chevron.left.forwardslash.chevron.right",color:herb)
-            }
-            if !recent.isEmpty {
-                Section("本次导入") {
-                    ForEach(recent.indices,id:\.self) { i in Label(recent[i],systemImage:"checkmark.circle").font(.subheadline) }
+                }
+                if let batch=current {
+                    review(batch)
+                } else {
+                    sources
                 }
             }
-            Text("暂不支持 PNG 角色卡与 TPG 插件包。导入过程不会运行脚本。").font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
-        }.settingsPage("导入资料")
-            .fileImporter(isPresented:$pickFile,allowedContentTypes:[.item]) { result in
-                switch result {
-                case .success(let url): load(url)
-                case .failure(let problem): error = problem.localizedDescription
+        }
+        .settingsPage(current == nil ? "导入资料":"确认导入")
+        .toolbar {
+            if current != nil {
+                ToolbarItem(placement:.topBarTrailing) {
+                    Button("重选") { desk.reset();picker=true }
                 }
             }
-            .sheet(isPresented:$showing,onDismiss:{ batches = [] }) {
-                NavigationStack {
-                    if batches.indices.contains(selected) { review(batches[selected]) }
-                }.tint(Color.cinnabar)
+        }
+        .safeAreaInset(edge:.bottom) {
+            if let batch=current {
+                HStack(spacing:16) {
+                    Button("取消") {desk.reset()}.foregroundStyle(.secondary)
+                    Button {desk.append(app)} label:{
+                        Text("追加导入 \(batch.items.count) 项").font(.headline)
+                            .frame(maxWidth:.infinity,minHeight:35)
+                    }.buttonStyle(.borderedProminent).tint(Color.cinnabar).buttonBorderShape(.capsule)
+                }.padding(.horizontal,22).padding(.vertical,10).background(.bar)
             }
+        }
+        .sheet(isPresented:$picker) {
+            SpringDocumentPicker { url in
+                if let url {desk.receive(url,app:app)}
+                picker=false
+            }.ignoresSafeArea()
+        }
+        .task {await desk.refreshFolder()}
+        .refreshable {await desk.refreshFolder()}
+        .onChange(of:phase){_,v in if v == .active {Task {await desk.refreshFolder()}}}
+        .onChange(of:desk.selected) {_,_ in desk.enabled=desk.current?.kind=="预设" }
+        .onChange(of:desk.requestNavigation) {_,v in if v {picker=false} }
+    }
+    @ViewBuilder private var sources:some View {
+        Section {
+            Button { picker=true } label:{
+                HStack(spacing:13) {
+                    Image(systemName:"folder.fill").font(.title2).foregroundStyle(Color.cinnabar)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text("从「文件」选择").font(.headline)
+                        Text("JSON、TXT 或 ZIP").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                }.padding(.vertical,7).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            HStack {
+                Label("粘贴 JSON 或正文",systemImage:"doc.on.clipboard").font(.subheadline)
+                Spacer()
+                PasteButton(payloadType:String.self) { values in
+                    if let value=values.first {desk.paste(value,app:app)}
+                }.buttonBorderShape(.capsule).controlSize(.small).tint(Color.cinnabar)
+            }
+        } footer:{
+            Text("选好资料后在本页确认导入。单个文件及 ZIP 展开总量上限均为 8 MB。")
+        }
+        Section {
+            if desk.localFiles.isEmpty {
+                HStack {
+                    Label("春庭文件夹",systemImage:"folder.badge.person.crop")
+                    Spacer()
+                    Button("刷新") {Task{await desk.refreshFolder()}}.buttonStyle(.borderless)
+                }
+            } else {
+                ForEach(desk.localFiles,id:\.self) { url in
+                    Button {desk.receive(url,app:app)} label:{
+                        HStack(spacing:10) {
+                            Image(systemName:url.pathExtension.lowercased()=="zip" ? "doc.zipper":"doc.text")
+                                .foregroundStyle(Color.cinnabar)
+                            Text(url.lastPathComponent).lineLimit(2).truncationMode(.middle)
+                            Spacer()
+                            Image(systemName:"chevron.forward").font(.caption).foregroundStyle(.tertiary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+        } header:{Text("本机文件")}
+          footer:{
+            Text(desk.folderError.isEmpty ? "也可以把资料复制到「我的 iPhone → 软饭馆·春庭」，回到本页直接点文件名。下拉可刷新。" : desk.folderError)
+        }
+        Section("支持的资料") {
+            ProfileLabel(title:"角色卡 · JSON",symbol:"person.crop.circle",color:.cinnabar)
+            ProfileLabel(title:"世界 · TXT / JSON",symbol:"mountain.2",color:herb)
+            ProfileLabel(title:"世界书 · JSON",symbol:"book",color:indigoLeaf)
+            ProfileLabel(title:"预设提示词 · JSON",symbol:"slider.horizontal.3",color:persimmon)
+            ProfileLabel(title:"正则规则 · JSON",symbol:"chevron.left.forwardslash.chevron.right",color:herb)
+        }
+    }
+    @ViewBuilder private func review(_ batch:DocumentImport.Batch) -> some View {
+        let kind=ArchiveKind(rawValue:batch.kind)
+        Section {
+            Label(desk.file,systemImage:"doc.text").font(.headline).lineLimit(3).truncationMode(.middle)
+            if desk.batches.count>1 {
+                Picker("选择资料",selection:$desk.selected) {
+                    ForEach(desk.batches.indices,id:\.self) { i in
+                        let b=desk.batches[i]
+                        Text(b.source.isEmpty ? b.kind : "\(b.source) · \(b.kind)").tag(i)
+                    }
+                }
+            } else if !batch.source.isEmpty {
+                Text(batch.source).font(.footnote)
+            }
+            LabeledContent("识别结果",value:"\(batch.kind) · \(batch.items.count) 项")
+            if kind != nil {
+                Picker("适用世界",selection:$desk.target) {
+                    Text("全部世界").tag(-1)
+                    ForEach(app.worlds.indices,id:\.self) { i in Text(app.worlds[i].name).tag(i) }
+                }
+                if kind != .regex {
+                    Toggle("沿用文件中的启用状态",isOn:$desk.enabled)
+                }
+            }
+        } footer: {
+            VStack(alignment:.leading,spacing:5) {
+                if kind == .regex {Text("正则默认关闭，可到典藏中检查后启用。")}
+                else if kind != nil {
+                    Text(desk.enabled ? "将启用 \(batch.items.filter{$0.active}.count) 项。启用的内容会随对应世界的对话发送给模型。" : "仅添加到典藏，导入的条目均为关闭状态。")
+                } else { Text("新建独立资料，同名内容会保留。") }
+                if batch.markers>0 {Text("\(batch.markers) 个空占位标记不作为正文追加。")}
+                if batch.skipped>0 {Text("已跳过 \(batch.skipped) 个空白或不支持的条目。")}
+                if batch.ignoredFiles>0 {Text("包内有 \(batch.ignoredFiles) 个文件无法识别。")}
+            }
+        }
+        Section("内容预览 · 前 \(min(12,batch.items.count)) 项") {
+            ForEach(batch.items.prefix(12)) { item in
+                VStack(alignment:.leading,spacing:6) {
+                    Text(item.title).font(.headline).lineLimit(2)
+                    Text(String(item.body.prefix(300))).lineLimit(5).font(.subheadline).foregroundStyle(.secondary)
+                }.padding(.vertical,4)
+            }
+        }
     }
 }

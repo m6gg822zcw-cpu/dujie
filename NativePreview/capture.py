@@ -16,7 +16,7 @@ SCREENS = ROOT / "build/screens"
 IDENTIFIER = "com.ruanfanguan.demo.qa"
 NAMES = (
     "home chat sidebar filtered switched create conversations collection world person gallery people book presets "
-    "regex memory profile persona connections plugins saves appearance imports about search settings worlds launch worldnew personnew world1 world2 world3 person1 person2 person3"
+    "regex memory profile persona connections plugins saves appearance imports importreview importresult about search settings worlds launch worldnew personnew world1 world2 world3 person1 person2 person3"
 ).split()
 
 
@@ -58,7 +58,7 @@ def build():
         "-sdk", sdk, "-target", arch + "-apple-ios17.0-simulator",
         "-parse-as-library", "-swift-version", "5", "-D", "PREVIEW_CAPTURE",
         "-module-name", "Chunting", "-Onone", "-j", "3",
-        "-framework", "UIKit", "-framework", "SwiftUI", "-framework", "Foundation",
+        "-framework", "Compression", "-framework", "UIKit", "-framework", "SwiftUI", "-framework", "Foundation",
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
         *sorted(SOURCE.glob("*.swift")), "-o", APP / "Chunting", timeout=350)
     run("codesign", "--force", "--sign", "-", APP)
@@ -92,7 +92,7 @@ def copy_results(container):
     progress = container / "capture-progress.txt"
     last = ""
     start = time.monotonic()
-    while time.monotonic() - start < 225:
+    while time.monotonic() - start < 360:
         if progress.is_file():
             stage = progress.read_text().strip()
             if stage != last:
